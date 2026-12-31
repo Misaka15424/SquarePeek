@@ -1,28 +1,40 @@
 #pragma once
 
-// i18n.h — UI language selection (header only). For text the user SEES in the preview pane / thumbnail:
-// Turkish if the Windows UI language is Turkish, otherwise English.
-// For testing, the environment variable STLPREVIEW_LANG=tr|en always takes precedence.
-// The result is computed once per process and cached.
+// i18n.h — UI language selection and text lookup.
+//
+// Supported languages: English (en), Turkish (tr) and Simplified Chinese (zh-Hans).
+// The language is chosen once per process:
+//   1. STLPREVIEW_LANG=tr|en|zh (also zh-cn, zh-hans) always wins (tests / shortcuts).
+//   2. Otherwise the Windows display language decides: Turkish -> tr, Simplified Chinese -> zh,
+//      everything else falls back to English.
+//
+// Adding another language only needs a new enum value, a locale name, detection and a dictionary
+// entry in i18n.cpp. Call sites use the English text as the lookup key:
+//     L10n(L"Türkçe metin", L"English text")
+// English is returned as-is when a key has no entry in the selected language.
 
 #include <windows.h>
 
-#include <cwchar>
+#include <string>
+
+enum class UiLanguage {
+    English,
+    Turkish,
+    SimplifiedChinese,
+};
+
+UiLanguage CurrentUiLanguage();
+
+// BCP 47 name for DirectWrite (also selects the CJK fallback font).
+const wchar_t* UiLocaleName();
+
+// Turkish or English text depending on the UI language; Simplified Chinese is looked up by English key.
+const wchar_t* L10n(const wchar_t* tr, const wchar_t* en);
 
 inline bool UiTurkish() {
-    static const bool turkish = [] {
-        wchar_t value[8] = {};
-        const DWORD length = GetEnvironmentVariableW(L"STLPREVIEW_LANG", value, ARRAYSIZE(value));
-        if (length > 0 && length < ARRAYSIZE(value)) {
-            if (_wcsicmp(value, L"tr") == 0) return true;
-            if (_wcsicmp(value, L"en") == 0) return false;
-        }
-        return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_TURKISH;
-    }();
-    return turkish;
+    return CurrentUiLanguage() == UiLanguage::Turkish;
 }
 
-// Turkish or English text depending on the UI language.
-inline const wchar_t* L10n(const wchar_t* tr, const wchar_t* en) {
-    return UiTurkish() ? tr : en;
+inline bool UiChinese() {
+    return CurrentUiLanguage() == UiLanguage::SimplifiedChinese;
 }

@@ -394,6 +394,10 @@ private:
     void ActivateButton(int button);
     void ActivateTarget(OverlayTarget target);
     void SetSettingsOpen(bool open);
+    void SelectPrinter(int presetIndex);
+    void StartCustomEdit(int axis);
+    bool CommitCustomEdit(bool announce);
+    void CancelCustomEdit();
     void OpenWithDefaultProgram();
     // Is the pane actually visible (not hidden, minimized or on another virtual desktop)?
     bool IsPaneVisible() const;
@@ -472,6 +476,11 @@ private:
     bool m_pressMoved = false;            // moved more than kClickSlopPx while pressed (not a click)
     // Settings panel (gear). Auto-rotate stops while open; a click outside only closes it.
     bool m_showSettings = false;
+    // Printer menu: vendor list (m_printerVendor < 0) or models of that vendor; custom field being typed.
+    bool m_showPrinterList = false;
+    int m_printerVendor = -1;
+    int m_editCustomField = -1;
+    std::wstring m_customEdit;
     // The double-click message of the click that closed the panel by clicking outside is ignored (no view reset).
     bool m_ignoreDoubleClick = false;
     POINT m_pressPoint{};
@@ -598,6 +607,10 @@ void PreviewWindow::ClearOpenWithState() {
     m_trackingLeave = false;   // TME_LEAVE is requested again on the new window
     // File changed (SetSource) or window gone (Destroy): the settings panel closes.
     m_showSettings = false;
+    m_showPrinterList = false;
+    m_printerVendor = -1;
+    m_editCustomField = -1;
+    m_customEdit.clear();
     m_ignoreDoubleClick = false;
 }
 
@@ -728,7 +741,7 @@ void PreviewWindow::OnLoadDone() {
     } else {
         m_mesh = std::move(job->mesh);
         m_meshReady = true;
-        FillOverlayInfoFromMesh(m_info, m_mesh, m_fileName);
+        FillOverlayInfoFromMesh(m_info, m_mesh, m_fileName, m_settings);
         m_loadState = LoadState::Ready;
         // Stream source: release the stream right away (holding it blocks overwriting the file; CAD/slicer can't
         // re-export). It can't be re-read after device loss, so a decimated CPU copy is kept.
@@ -1053,6 +1066,10 @@ void PreviewWindow::RenderFrame() {
                 m_info.canOpenWith = !m_openPath.empty();
                 m_info.showHelp = m_showHelp;
                 m_info.showSettings = m_showSettings;
+                m_info.showPrinterList = m_showPrinterList;
+                m_info.printerVendor = m_printerVendor;
+                m_info.customEditField = m_editCustomField;
+                m_info.customEditText = m_customEdit;
                 m_info.hover = m_hover.kind != OverlayHitKind::OpenWith ? m_hover : OverlayTarget{};
                 // The pressed item looks pressed only while hovered and not moved.
                 m_info.pressed =
@@ -1277,8 +1294,91 @@ void PreviewWindow::ActivateButton(int button) {
 
 void PreviewWindow::SetSettingsOpen(bool open) {
     if (open == m_showSettings) return;
+    if (!open) {
+        m_showPrinterList = false;
+        m_printerVendor = -1;
+        if (m_editCustomField >= 0) CommitCustomEdit(false);
+    }
     m_showSettings = open;
     if (open) m_showHelp = false;   // the two panels are never open at once
+    m_dirty = true;
+}
+
+void PreviewWindow::CancelCustomEdit() {
+    if (m_editCustomField < 0) return;
+    m_editCustomField = -1;
+    m_customEdit.clear();
+    m_dirty = true;
+}
+
+bool PreviewWindow::CommitCustomEdit(bool announce) {
+    if (m_editCustomField < 0) return true;
+    const int axis = m_editCustomField;
+    m_dirty = true;
+    if (m_customEdit.empty()) {
+        // Nothing typed: keep the previous value.
+        m_editCustomField = -1;
+        return true;
+    }
+    bool valid = true;
+    unsigned long value = 0;
+    for (const wchar_t ch : m_customEdit) {
+        if (ch < L'0' || ch > L'9') {
+            valid = false;
+            break;
+        }
+        value = value * 10u + static_cast<unsigned long>(ch - L'0');
+        if (value > 1000000u) {
+            valid = false;
+            break;
+        }
+    }
+    if (valid && (value < static_cast<unsigned long>(kMinCustomPrinterMm) ||
+                  value > static_cast<unsigned long>(kMaxCustomPrinterMm)))
+        valid = false;
+    if (!valid) {
+        if (announce) {
+            ShowToast(L10n(L"10–5000 mm arasında bir değer girin", L"Enter a value from 10 to 5000 mm"));
+            return false;   // keep editing so the value can be corrected
+        }
+        CancelCustomEdit();
+        return false;
+    }
+    m_settings.customPrinterMm[axis] = static_cast<int>(value);
+    const wchar_t* settingNames[3] = {kSettingCustomPrinterX, kSettingCustomPrinterY, kSettingCustomPrinterZ};
+    SavePreviewSettingDword(settingNames[axis], value);
+    m_editCustomField = -1;
+    m_customEdit.clear();
+    if (m_loadState == LoadState::Ready) FillPrinterInfo(m_info, m_mesh, m_settings);
+    m_dirty = true;
+    return true;
+}
+
+void PreviewWindow::StartCustomEdit(int axis) {
+    if (axis < 0 || axis > 2 || m_settings.printerPreset != kCustomPrinterIndex) return;
+    CancelCustomEdit();
+    m_editCustomField = axis;
+    m_customEdit.clear();
+    m_dirty = true;
+}
+
+void PreviewWindow::SelectPrinter(int presetIndex) {
+    if (presetIndex < 0 || presetIndex > kCustomPrinterIndex) return;
+    CancelCustomEdit();
+    m_settings.printerPreset = presetIndex;
+    SavePreviewSettingDword(kSettingPrinterPreset, static_cast<unsigned long>(presetIndex));
+    m_showPrinterList = false;
+    m_printerVendor = -1;
+    if (m_loadState == LoadState::Ready) FillPrinterInfo(m_info, m_mesh, m_settings);
+    if (presetIndex == kCustomPrinterIndex) {
+        ShowToast(L10n(L"Bir değere tıklayın, mm cinsinden boyutu yazın ve Enter'a basın.",
+                       L"Click a value, type the size in mm, then press Enter."));
+    } else {
+        const PrinterPreset& preset = kPrinterPresets[presetIndex];
+        const std::wstring name =
+            std::wstring(kPrinterVendors[preset.vendor].name) + L" " + preset.name;
+        ShowToast(std::wstring(L10n(L"Yazıcı: ", L"Printer: ")) + name);
+    }
     m_dirty = true;
 }
 
@@ -1315,6 +1415,32 @@ void PreviewWindow::ActivateTarget(OverlayTarget target) {
         }
         case OverlayHitKind::CopySize:
             ApplyKey(KeyAction::Copy, ViewPreset::Isometric);
+            break;
+        case OverlayHitKind::PrinterOpen:
+            m_showPrinterList = true;
+            m_printerVendor = -1;
+            m_dirty = true;
+            break;
+        case OverlayHitKind::PrinterVendor:
+            if (target.index >= 0 && target.index < kPrinterVendorCount) {
+                m_printerVendor = target.index;
+                m_dirty = true;
+            }
+            break;
+        case OverlayHitKind::PrinterPreset:
+            SelectPrinter(target.index);
+            break;
+        case OverlayHitKind::PrinterBack:
+            if (target.index == 1)
+                m_printerVendor = -1;
+            else {
+                m_showPrinterList = false;
+                m_printerVendor = -1;
+            }
+            m_dirty = true;
+            break;
+        case OverlayHitKind::CustomField:
+            StartCustomEdit(target.index);
             break;
         case OverlayHitKind::Panel:
         case OverlayHitKind::None:
@@ -1374,8 +1500,10 @@ void PreviewWindow::EndMouseCapture() {
 void PreviewWindow::ReloadSettings() {
     // M9: another preview window (same or another process) may have changed settings.
     const PreviewSettings settings = LoadPreviewSettings();
-    if (std::memcmp(&settings, &m_settings, sizeof(settings)) != 0) {
+    if (settings != m_settings) {
+        CancelCustomEdit();
         m_settings = settings;
+        if (m_loadState == LoadState::Ready) FillPrinterInfo(m_info, m_mesh, m_settings);
         m_dirty = true;
     }
 }
@@ -1414,6 +1542,33 @@ bool PreviewWindow::HandleKey(UINT message, WPARAM wParam, LPARAM lParam) {
     if (ctrl && wParam != 'C') return false;
     // If no model is shown (loading / error), keys go to the shell.
     if (m_loadState != LoadState::Ready) return false;
+    if (m_editCustomField >= 0) {
+        // Typing a custom build size: digits only (10..5000 mm), Backspace deletes, Enter applies, Esc cancels.
+        const bool repeat = (lParam & (1 << 30)) != 0;
+        wchar_t digit = 0;
+        if (wParam >= '0' && wParam <= '9')
+            digit = static_cast<wchar_t>(wParam);
+        else if (wParam >= VK_NUMPAD0 && wParam <= VK_NUMPAD9)
+            digit = static_cast<wchar_t>(L'0' + (wParam - VK_NUMPAD0));
+        if (digit != 0) {
+            if (!repeat && m_customEdit.size() < 4) {
+                m_customEdit.push_back(digit);
+                m_dirty = true;
+            }
+        } else if (wParam == VK_BACK) {
+            if (!repeat && !m_customEdit.empty()) {
+                m_customEdit.pop_back();
+                m_dirty = true;
+            }
+        } else if (wParam == VK_RETURN) {
+            if (!repeat) CommitCustomEdit(true);
+        } else if (wParam == VK_ESCAPE) {
+            if (!repeat) CancelCustomEdit();
+        }
+        // While editing, other keys are swallowed so shortcuts (G/B/P/0-6...) do not trigger.
+        MarkInteraction();
+        return true;
+    }
 
     KeyAction action = KeyAction::None;
     ViewPreset preset = ViewPreset::Isometric;
@@ -1496,7 +1651,7 @@ void PreviewWindow::ApplyKey(KeyAction action, ViewPreset preset) {
             toggle(m_settings.showBBox, kSettingShowBBox, L10n(L"Sınır kutusu", L"Bounding box"));
             break;
         case KeyAction::Plate:
-            toggle(m_settings.showPlate, kSettingShowPlate, L10n(L"K1 Max tablası", L"K1 Max build plate"));
+            toggle(m_settings.showPlate, kSettingShowPlate, L10n(L"Yapı plakası", L"Build plate"));
             break;
         case KeyAction::Overhang:
             toggle(m_settings.overhang, kSettingOverhang, L10n(L"Askıda yüzeyler", L"Overhangs"));
@@ -1629,6 +1784,8 @@ LRESULT PreviewWindow::WndProc(UINT message, WPARAM wParam, LPARAM lParam) {
 
         case WM_LBUTTONDOWN: {
             SetFocus(m_hwnd);
+            // Clicking anywhere commits a valid custom size (an invalid one is discarded).
+            if (m_editCustomField >= 0) CommitCustomEdit(false);
             m_ignoreDoubleClick = false;
             const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             const OverlayTarget target = m_panning ? OverlayTarget{} : HitTest(point);
@@ -1791,6 +1948,11 @@ LRESULT PreviewWindow::WndProc(UINT message, WPARAM wParam, LPARAM lParam) {
             MarkInteraction();
             return 0;
         }
+
+        case WM_CHAR:
+            // Typed digits are handled in HandleKey (WM_KEYDOWN); the translated character is ignored.
+            if (m_editCustomField >= 0) return 0;
+            break;
 
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN: {

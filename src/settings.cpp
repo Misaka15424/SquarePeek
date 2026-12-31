@@ -14,8 +14,22 @@ void ReadFlag(const wchar_t* name, bool& value) {
     if (status == ERROR_SUCCESS && size == sizeof(data)) value = data != 0;
 }
 
+void ReadDword(const wchar_t* name, unsigned long& value) {
+    DWORD data = 0;
+    DWORD size = sizeof(data);
+    const LSTATUS status = RegGetValueW(HKEY_CURRENT_USER, kSettingsKeyPath, name, RRF_RT_REG_DWORD, nullptr,
+                                        &data, &size);
+    if (status == ERROR_SUCCESS && size == sizeof(data)) value = data;
+}
+
 bool WriteFlag(HKEY key, const wchar_t* name, bool value) {
     const DWORD data = value ? 1u : 0u;
+    return RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&data), sizeof(data)) ==
+           ERROR_SUCCESS;
+}
+
+bool WriteDword(HKEY key, const wchar_t* name, unsigned long value) {
+    const DWORD data = static_cast<DWORD>(value);
     return RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&data), sizeof(data)) ==
            ERROR_SUCCESS;
 }
@@ -33,6 +47,28 @@ PreviewSettings LoadPreviewSettings() {
     ReadFlag(kSettingAutoRotate, settings.autoRotate);
     ReadFlag(kSettingShowInfo, settings.showInfo);
     ReadFlag(kSettingShowOpenWith, settings.showOpenWith);
+    unsigned long preset = static_cast<unsigned long>(kDefaultPrinterPreset);
+    ReadDword(kSettingPrinterPreset, preset);
+    if (preset < static_cast<unsigned long>(kCustomPrinterIndex))
+        settings.printerPreset = static_cast<int>(preset);
+    else if (preset == static_cast<unsigned long>(kCustomPrinterIndex))
+        settings.printerPreset = kCustomPrinterIndex;
+    else
+        settings.printerPreset = kDefaultPrinterPreset;
+    unsigned long customX = static_cast<unsigned long>(kDefaultCustomPrinterMm);
+    unsigned long customY = static_cast<unsigned long>(kDefaultCustomPrinterMm);
+    unsigned long customZ = static_cast<unsigned long>(kDefaultCustomPrinterMm);
+    ReadDword(kSettingCustomPrinterX, customX);
+    ReadDword(kSettingCustomPrinterY, customY);
+    ReadDword(kSettingCustomPrinterZ, customZ);
+    auto clampValue = [](unsigned long value) {
+        if (value < static_cast<unsigned long>(kMinCustomPrinterMm)) return kMinCustomPrinterMm;
+        if (value > static_cast<unsigned long>(kMaxCustomPrinterMm)) return kMaxCustomPrinterMm;
+        return static_cast<int>(value);
+    };
+    settings.customPrinterMm[0] = clampValue(customX);
+    settings.customPrinterMm[1] = clampValue(customY);
+    settings.customPrinterMm[2] = clampValue(customZ);
     return settings;
 }
 
@@ -54,6 +90,10 @@ void SavePreviewSettings(const PreviewSettings& settings) {
     ok &= WriteFlag(key, kSettingAutoRotate, settings.autoRotate);
     ok &= WriteFlag(key, kSettingShowInfo, settings.showInfo);
     ok &= WriteFlag(key, kSettingShowOpenWith, settings.showOpenWith);
+    ok &= WriteDword(key, kSettingPrinterPreset, static_cast<unsigned long>(settings.printerPreset));
+    ok &= WriteDword(key, kSettingCustomPrinterX, static_cast<unsigned long>(settings.customPrinterMm[0]));
+    ok &= WriteDword(key, kSettingCustomPrinterY, static_cast<unsigned long>(settings.customPrinterMm[1]));
+    ok &= WriteDword(key, kSettingCustomPrinterZ, static_cast<unsigned long>(settings.customPrinterMm[2]));
     RegCloseKey(key);
     if (!ok) DebugLog(L"Could not save settings");
 }
@@ -68,5 +108,18 @@ void SavePreviewSetting(const wchar_t* name, bool value) {
         return;
     }
     if (!WriteFlag(key, name, value)) DebugLog(L"Could not save setting");
+    RegCloseKey(key);
+}
+
+void SavePreviewSettingDword(const wchar_t* name, unsigned long value) {
+    if (!name || !*name) return;
+    HKEY key = nullptr;
+    const LSTATUS status = RegCreateKeyExW(HKEY_CURRENT_USER, kSettingsKeyPath, 0, nullptr,
+                                           REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, nullptr, &key, nullptr);
+    if (status != ERROR_SUCCESS || !key) {
+        DebugLog(L"Could not save setting");
+        return;
+    }
+    if (!WriteDword(key, name, value)) DebugLog(L"Could not save setting");
     RegCloseKey(key);
 }

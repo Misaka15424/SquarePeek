@@ -55,6 +55,7 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/$<CONFIG>")
 
 add_library(stlpreview SHARED
     src/dllmain.cpp
+    src/i18n.cpp
     src/stl_mesh.cpp
     src/model_loader.cpp
     src/model_3mf.cpp
@@ -94,6 +95,7 @@ target_link_libraries(stlprev-setup PRIVATE ole32 advapi32 d3d11 shlwapi)
 add_executable(stlprev-test
     tools/test_main.cpp
     tools/reg_test.cpp
+    src/i18n.cpp
     src/registration.cpp
     src/stl_mesh.cpp
     src/model_loader.cpp

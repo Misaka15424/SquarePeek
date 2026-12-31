@@ -26,7 +26,33 @@ using Microsoft::WRL::ComPtr;
 // "%15 dolgu" / "15% infill" (from kTypicalInfill).
 static std::wstring InfillText() {
     const std::wstring percent = std::to_wstring(std::llround(kTypicalInfill * 100.0));
-    return UiTurkish() ? L"%" + percent + L" dolgu" : percent + L"% infill";
+    switch (CurrentUiLanguage()) {
+        case UiLanguage::Turkish: return L"%" + percent + L" dolgu";
+        case UiLanguage::SimplifiedChinese: return percent + L"% 填充";
+        case UiLanguage::English: break;
+    }
+    return percent + L"% infill";
+}
+
+static std::wstring PrinterDisplayName(const PrinterVolume& printer) {
+    if (printer.custom) return L10n(L"Özel", L"Custom");
+    std::wstring name;
+    if (printer.vendor && *printer.vendor) name = std::wstring(printer.vendor) + L" ";
+    if (printer.name) name += printer.name;
+    return name;
+}
+
+// "300 × 300 × 300 mm" (build volume; whole millimetres, so no locale-dependent separators are needed).
+static std::wstring PrinterDimensionsText(const PrinterVolume& printer) {
+    return std::to_wstring(std::llround(printer.x)) + L" × " + std::to_wstring(std::llround(printer.y)) + L" × " +
+           std::to_wstring(std::llround(printer.z)) + L" mm";
+}
+
+// "Printer: <name> (X × Y × Z mm)" for the settings row and notifications.
+static std::wstring PrinterButtonText(const PreviewSettings& settings) {
+    const PrinterVolume printer = ResolvePrinterVolume(settings.printerPreset, settings.customPrinterMm);
+    return std::wstring(L10n(L"Yazıcı: ", L"Printer: ")) + PrinterDisplayName(printer) + L" (" +
+           PrinterDimensionsText(printer) + L")";
 }
 
 // Estimated print mass as a ±10% range: "76–93 g" (a single value if both ends round to the same text).
@@ -44,7 +70,23 @@ static std::wstring PrintMassRangeText(double grams) {
     return low + L"–" + high;
 }
 
-void FillOverlayInfoFromMesh(OverlayInfo& info, const Mesh& mesh, const std::wstring& fileName) {
+void FillPrinterInfo(OverlayInfo& info, const Mesh& mesh, const PreviewSettings& settings) {
+    const PrinterVolume printer = ResolvePrinterVolume(settings.printerPreset, settings.customPrinterMm);
+    constexpr double kTolerance = 0.05;
+    info.plateFits = mesh.size[0] <= static_cast<double>(printer.x) + kTolerance &&
+                     mesh.size[1] <= static_cast<double>(printer.y) + kTolerance &&
+                     mesh.size[2] <= static_cast<double>(printer.z) + kTolerance;
+    const std::wstring name = PrinterDisplayName(printer);
+    const std::wstring dimensions = PrinterDimensionsText(printer);
+    const std::wstring verdict = info.plateFits ? L10n(L"sığıyor", L"fits") : L10n(L"SIĞMIYOR", L"DOES NOT FIT");
+    if (UiChinese())
+        info.plateLine = name + L"（" + dimensions + L"）：" + verdict;
+    else
+        info.plateLine = name + L" (" + dimensions + L"): " + verdict;
+}
+
+void FillOverlayInfoFromMesh(OverlayInfo& info, const Mesh& mesh, const std::wstring& fileName,
+                             const PreviewSettings& settings) {
     info.fileName = fileName;
     info.sizeLine = FormatSizeText(mesh);
 
@@ -80,9 +122,7 @@ void FillOverlayInfoFromMesh(OverlayInfo& info, const Mesh& mesh, const std::wst
         info.warningLine.clear();
     }
 
-    constexpr double kPlateLimit = static_cast<double>(kPlateSizeMm) + 0.05;
-    info.plateFits = mesh.size[0] <= kPlateLimit && mesh.size[1] <= kPlateLimit && mesh.size[2] <= kPlateLimit;
-    info.plateLine = std::wstring(L"K1 Max (300 × 300 × 300 mm): ") + (info.plateFits ? L10n(L"sığıyor", L"fits") : L10n(L"SIĞMIYOR", L"DOES NOT FIT"));
+    FillPrinterInfo(info, mesh, settings);
 }
 
 void FillOverlayInfoFromFrame(OverlayInfo& info, const FrameInfo& frame, const Mesh& mesh) {
@@ -299,8 +339,9 @@ struct Overlay::Impl {
         const auto found = formats.find(key);
         if (found != formats.end()) return found->second.Get();
         ComPtr<IDWriteTextFormat> format;
-        if (FAILED(dwrite->CreateTextFormat(L"Segoe UI", nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
-                                            DWRITE_FONT_STRETCH_NORMAL, size, L10n(L"tr-TR", L"en-US"),
+        const wchar_t* const family = UiChinese() ? L"Microsoft YaHei UI" : L"Segoe UI";
+        if (FAILED(dwrite->CreateTextFormat(family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                                            DWRITE_FONT_STRETCH_NORMAL, size, UiLocaleName(),
                                             format.GetAddressOf())))
             return nullptr;
         format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -431,6 +472,8 @@ struct Overlay::Impl {
                   const D2D1_RECT_F& rect, std::vector<OverlayHitRect>* hits);
     D2D1_RECT_F DrawSettings(const OverlayInfo& info, const Palette& palette, float S, float W, float H,
                              const D2D1_RECT_F& gearRect, std::vector<OverlayHitRect>* hits);
+    D2D1_RECT_F DrawPrinterList(const OverlayInfo& info, const Palette& palette, float S, float W, float H,
+                                const D2D1_RECT_F& gearRect, std::vector<OverlayHitRect>* hits);
 
     void DrawContent(const OverlayInfo& info, float W, float H, std::vector<OverlayHitRect>* hits);
     D2D1_RECT_F DrawInfoPanel(const OverlayInfo& info, const Palette& palette, float S, float W, float maxRight,
@@ -590,8 +633,227 @@ void Overlay::Impl::DrawGear(const OverlayInfo& info, const Palette& palette, fl
     }
 }
 
+D2D1_RECT_F Overlay::Impl::DrawPrinterList(const OverlayInfo& info, const Palette& palette, float S, float W, float H,
+                                           const D2D1_RECT_F& gearRect, std::vector<OverlayHitRect>* hits) {
+    constexpr int kMaxRows = kPrinterPresetCount + 1;
+    const PreviewSettings& s = info.settings;
+    const int vendor = (info.printerVendor >= 0 && info.printerVendor < kPrinterVendorCount) ? info.printerVendor : -1;
+    const bool modelsPage = vendor >= 0;
+    const int modelCount = modelsPage ? PrinterPresetCountForVendor(vendor) : 0;
+    const int rowCount = modelsPage ? modelCount : kPrinterVendorCount + 1;   // vendor list has Custom at the end
+    const int currentVendor = (s.printerPreset >= 0 && s.printerPreset < kPrinterPresetCount)
+                                  ? kPrinterPresets[s.printerPreset].vendor
+                                  : -1;
+    PrinterVolume customVolume;
+    customVolume.custom = true;
+    customVolume.x = static_cast<float>(s.customPrinterMm[0]);
+    customVolume.y = static_cast<float>(s.customPrinterMm[1]);
+    customVolume.z = static_cast<float>(s.customPrinterMm[2]);
+    const std::wstring customName = L10n(L"Özel", L"Custom");
+
+    // Describes one menu row independently of font size: [0, rowCount).
+    struct RowInfo {
+        std::wstring name;
+        std::wstring right;
+        OverlayHitKind kind = OverlayHitKind::None;
+        int index = -1;
+        bool selected = false;
+        bool current = false;   // vendor containing the current printer (vendor page only)
+    };
+    auto rowInfo = [&](int row) {
+        RowInfo r;
+        if (modelsPage) {
+            const int preset = PrinterPresetIndexForVendor(vendor, row);
+            if (preset < 0) return r;
+            PrinterVolume volume;
+            volume.name = kPrinterPresets[preset].name;
+            volume.x = kPrinterPresets[preset].sizeX;
+            volume.y = kPrinterPresets[preset].sizeY;
+            volume.z = kPrinterPresets[preset].sizeZ;
+            r.name = volume.name;
+            r.right = PrinterDimensionsText(volume);
+            r.kind = OverlayHitKind::PrinterPreset;
+            r.index = preset;
+            r.selected = s.printerPreset == preset;
+        } else if (row < kPrinterVendorCount) {
+            r.name = kPrinterVendors[row].name;
+            const int count = PrinterPresetCountForVendor(row);
+            r.right = FormatCountTr(static_cast<uint64_t>(count)) +
+                      L10n(L" model", count == 1 ? L" model" : L" models");
+            r.kind = OverlayHitKind::PrinterVendor;
+            r.index = row;
+            r.current = currentVendor == row;
+        } else {
+            r.name = customName;
+            r.right = PrinterDimensionsText(customVolume);
+            r.kind = OverlayHitKind::PrinterPreset;
+            r.index = kCustomPrinterIndex;
+            r.selected = s.printerPreset == kCustomPrinterIndex;
+        }
+        return r;
+    };
+
+    struct Built {
+        float k = 1.0f;
+        float padX = 0, padY = 0, titleGap = 0, rowGap = 0, rowH = 0, colGap = 0, btnGap = 0, sepGap = 0, btnH = 0;
+        float nameW = 0, rightW = 0, innerW = 0, width = 0, height = 0;
+        TextBox title, names[kMaxRows], right[kMaxRows], back;
+        bool ok = false;
+    };
+    auto build = [&](float factor, Built& b) {
+        b = Built{};
+        const float k = S * factor;
+        b.k = k;
+        IDWriteTextFormat* regular = Format(12.5f * k, DWRITE_FONT_WEIGHT_NORMAL);
+        IDWriteTextFormat* smallFormat = Format(12.0f * k, DWRITE_FONT_WEIGHT_NORMAL);
+        IDWriteTextFormat* titleFormat = Format(14.0f * k, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+        if (!regular || !smallFormat || !titleFormat) return;
+        constexpr float kUnbounded = 100000.0f;
+        b.padX = std::round(12.0f * k);
+        b.padY = std::round(10.0f * k);
+        b.titleGap = std::round(6.0f * k);
+        b.rowGap = std::round(2.0f * k);
+        b.colGap = std::round(20.0f * k);
+        b.btnGap = std::round(4.0f * k);
+        b.sepGap = std::round(8.0f * k);
+        const std::wstring titleText = modelsPage ? std::wstring(kPrinterVendors[vendor].name)
+                                                  : std::wstring(L10n(L"Yazıcı seç", L"Select printer"));
+        if (!MakeText(titleText, titleFormat, kUnbounded, b.title)) return;
+        float textH = 0.0f;
+        for (int i = 0; i < rowCount; ++i) {
+            const RowInfo row = rowInfo(i);
+            MakeText(row.name, regular, kUnbounded, b.names[i]);
+            MakeText(row.right, smallFormat, kUnbounded, b.right[i]);
+            b.nameW = std::max(b.nameW, b.names[i].width);
+            b.rightW = std::max(b.rightW, b.right[i].width);
+            textH = std::max({textH, b.names[i].height, b.right[i].height});
+        }
+        const std::wstring backText = modelsPage ? std::wstring(L10n(L"Yazıcılara dön", L"Back to printers"))
+                                                 : std::wstring(L10n(L"Ayarlara dön", L"Back to settings"));
+        MakeText(backText, smallFormat, kUnbounded, b.back);
+        b.rowH = std::ceil(std::max(22.0f * k, textH + 6.0f * k));
+        b.btnH = std::ceil(std::max(22.0f * k, b.back.height + 8.0f * k));
+        b.innerW = std::ceil(std::max({b.title.width, b.nameW + b.colGap + b.rightW, b.back.width + 24.0f * k,
+                                       220.0f * k}));
+        b.width = std::ceil(b.innerW + 2.0f * b.padX);
+        const float rows = static_cast<float>(rowCount);
+        b.height = std::ceil(b.padY + b.title.height + b.titleGap + rows * b.rowH + (rows - 1.0f) * b.rowGap +
+                             b.sepGap + std::max(1.0f, S) + b.sepGap + b.btnH + b.padY);
+        b.ok = true;
+    };
+
+    Built built;
+    build(1.0f, built);
+    if (!built.ok) return D2D1_RECT_F{};
+
+    // Same placement strategy as the settings panel: below the gear, else left of it; scale down if needed.
+    const float margin = std::round(10.0f * S);
+    const float gap = std::round(6.0f * S);
+    const float topA = gearRect.bottom + gap;
+    const float availWA = W - 2.0f * margin;
+    const float availHA = H - margin - topA;
+    const float topB = gearRect.top;
+    const float availWB = gearRect.left - gap - margin;
+    const float availHB = H - margin - topB;
+    auto fit = [&](float aw, float ah) { return std::min({1.0f, aw / built.width, ah / built.height}); };
+    const float fitA = fit(availWA, availHA);
+    const float fitB = fit(availWB, availHB);
+    const bool useB = fitA < 1.0f && fitB > fitA;
+    const float availW = useB ? availWB : availWA;
+    const float availH = useB ? availHB : availHA;
+    float factor = useB ? fitB : fitA;
+    if (factor < 1.0f) {
+        factor = std::max(factor, 0.6f);
+        build(factor, built);
+        while (built.ok && factor > 0.6f && (built.width > availW || built.height > availH)) {
+            factor = std::max(0.6f, factor - 0.02f);
+            build(factor, built);
+        }
+        if (!built.ok) return D2D1_RECT_F{};
+    }
+
+    const float right = useB ? gearRect.left - gap : W - margin;
+    const float left = std::max(0.0f, std::round(right - built.width));
+    const float top = useB ? topB : topA;
+    const D2D1_RECT_F rect{left, top, left + built.width, top + built.height};
+
+    if (hits) {
+        hits->erase(std::remove_if(hits->begin(), hits->end(),
+                                   [&](const OverlayHitRect& hit) {
+                                       const D2D1_RECT_F r{hit.left, hit.top, hit.right, hit.bottom};
+                                       return RectsIntersect(r, rect);
+                                   }),
+                    hits->end());
+    }
+
+    const float k = built.k;
+    const float radius = 6.0f * S;
+    const float stroke = std::max(1.0f, S);
+    D2D1_COLOR_F fill = palette.panel;
+    fill.a = 1.0f;
+    Fill(rect, radius, fill);
+    Stroke(rect, radius, palette.border, stroke);
+    if (hits) hits->push_back(OverlayHitRect{rect.left, rect.top, rect.right, rect.bottom, 0, OverlayHitKind::Panel});
+
+    const D2D1_COLOR_F accent = palette.bbox;
+    const D2D1_COLOR_F subtle = WithAlpha(palette.text, 0.06f);
+    auto isHover = [&](OverlayHitKind kind, int index) {
+        return info.hover.kind == kind && info.hover.index == index;
+    };
+    auto isPressed = [&](OverlayHitKind kind, int index) {
+        return isHover(kind, index) && info.pressed.kind == kind && info.pressed.index == index;
+    };
+
+    const float innerL = left + built.padX;
+    const float innerR = innerL + built.innerW;
+    float y = top + built.padY;
+    Text(built.title, innerL, std::round(y), palette.text);
+    y += built.title.height + built.titleGap;
+
+    for (int i = 0; i < rowCount; ++i) {
+        const RowInfo row = rowInfo(i);
+        const D2D1_RECT_F rowRect{std::round(left + built.padX * 0.5f), std::round(y),
+                                  std::round(innerR + built.padX * 0.5f), std::round(y + built.rowH)};
+        if (row.selected) Fill(rowRect, 4.0f * k, WithAlpha(accent, 0.14f));
+        if (isPressed(row.kind, row.index)) {
+            Fill(rowRect, 4.0f * k, WithAlpha(accent, 0.30f));
+        } else if (isHover(row.kind, row.index)) {
+            Fill(rowRect, 4.0f * k, WithAlpha(accent, 0.18f));
+        }
+        const float midY = (rowRect.top + rowRect.bottom) * 0.5f;
+        const bool accentText = row.selected || row.current;
+        Text(built.names[i], innerL, std::round(midY - built.names[i].height * 0.5f), accentText ? accent : palette.text);
+        Text(built.right[i], std::round(innerR - built.right[i].width),
+             std::round(midY - built.right[i].height * 0.5f), accentText ? accent : palette.dim);
+        if (hits)
+            hits->push_back(OverlayHitRect{rowRect.left, rowRect.top, rowRect.right, rowRect.bottom, row.index, row.kind});
+        y += built.rowH + built.rowGap;
+    }
+    y -= built.rowGap;
+
+    y += built.sepGap;
+    brush->SetColor(palette.border);
+    const float lineH = std::max(1.0f, std::round(S));
+    dc->FillRectangle(D2D1::RectF(innerL, std::round(y), innerR, std::round(y) + lineH), brush.Get());
+    y += lineH + built.sepGap;
+
+    const int backIndex = modelsPage ? 1 : 0;
+    const D2D1_RECT_F backRect{std::round(innerL), std::round(y), std::round(innerR), std::round(y + built.btnH)};
+    const float pillR = 5.0f * k;
+    Fill(backRect, pillR, isPressed(OverlayHitKind::PrinterBack, backIndex) ? WithAlpha(accent, 0.34f) : subtle);
+    if (isHover(OverlayHitKind::PrinterBack, backIndex)) Fill(backRect, pillR, WithAlpha(accent, 0.22f));
+    Stroke(backRect, pillR,
+           isHover(OverlayHitKind::PrinterBack, backIndex) ? WithAlpha(accent, 0.6f) : palette.border, stroke);
+    Text(built.back, std::round((backRect.left + backRect.right - built.back.width) * 0.5f),
+         std::round((backRect.top + backRect.bottom - built.back.height) * 0.5f), palette.text);
+    if (hits) hits->push_back(OverlayHitRect{backRect.left, backRect.top, backRect.right, backRect.bottom, backIndex,
+                                             OverlayHitKind::PrinterBack});
+    return rect;
+}
+
 D2D1_RECT_F Overlay::Impl::DrawSettings(const OverlayInfo& info, const Palette& palette, float S, float W, float H,
                                         const D2D1_RECT_F& gearRect, std::vector<OverlayHitRect>* hits) {
+    if (info.showPrinterList) return DrawPrinterList(info, palette, S, W, H, gearRect, hits);
     struct ToggleRow {
         OverlayToggle id;
         const wchar_t* key;
@@ -602,7 +864,7 @@ D2D1_RECT_F Overlay::Impl::DrawSettings(const OverlayInfo& info, const Palette& 
     const ToggleRow allToggles[] = {
         {OverlayToggle::Grid, L"G", L10n(L"Izgara (ölçüm tablası)", L"Grid (measuring plate)"), s.showGrid},
         {OverlayToggle::BBox, L"B", L10n(L"Sınır kutusu ve ölçüler", L"Bounding box & dimensions"), s.showBBox},
-        {OverlayToggle::Plate, L"P", L10n(L"K1 Max tablası (300 mm)", L"K1 Max build plate (300 mm)"), s.showPlate},
+        {OverlayToggle::Plate, L"P", L10n(L"Yapı plakası", L"Build plate"), s.showPlate},
         {OverlayToggle::Overhang, L"O", L10n(L"Askıda yüzeyler", L"Overhangs"), s.overhang},
         {OverlayToggle::Edges, L"E", L10n(L"Kenar çizgileri", L"Edge lines"), s.showEdges},
         {OverlayToggle::Wireframe, L"W", L10n(L"Tel kafes", L"Wireframe"), s.wireframe},
@@ -623,22 +885,37 @@ D2D1_RECT_F Overlay::Impl::DrawSettings(const OverlayInfo& info, const Palette& 
         L10n(L"Sağ", L"Right"), L10n(L"Üst", L"Top"),  L10n(L"Alt", L"Bottom"),
     };
     constexpr int kViews = 7;
+    const std::wstring customCaption = info.customEditField >= 0
+                                           ? std::wstring(L10n(L"mm girin, uygulamak için Enter",
+                                                               L"Type mm, Enter to apply"))
+                                           : std::wstring(L10n(L"Özel yapı hacmi", L"Custom build volume")) + L" (mm)";
+    auto customFieldLabel = [&](int axis) {
+        const wchar_t axisName = L"XYZ"[axis];
+        std::wstring value = std::to_wstring(s.customPrinterMm[axis]);
+        if (info.customEditField == axis) {
+            if (!info.customEditText.empty()) value = info.customEditText;
+            value += L"|";
+        }
+        return std::wstring(1, axisName) + L" " + value + L" mm";
+    };
 
     struct Built {
         float k = 1.0f;
         float padX = 0, padY = 0, titleGap = 0, rowH = 0, rowGap = 0, switchW = 0, switchH = 0, labelGap = 0;
         float keyGap = 0, sepGap = 0, sectionGap = 0, btnH = 0, btnGap = 0, keyW = 0, innerW = 0;
         int cols = 1, viewRows = 1;
-        TextBox title, section, copy, copyKey;
+        TextBox title, section, copy, copyKey, printerLabel, printerChevron, customCaption;
         TextBox labels[kMaxToggles], keys[kMaxToggles];
         TextBox views[kViews];
+        TextBox customFields[3];
         float width = 0, height = 0;
-        bool ok = false;
+        bool ok = false, custom = false;
     };
     auto build = [&](float factor, Built& b) {
         b = Built{};
         const float k = S * factor;
         b.k = k;
+        b.custom = s.printerPreset == kCustomPrinterIndex;
         IDWriteTextFormat* regular = Format(12.5f * k, DWRITE_FONT_WEIGHT_NORMAL);
         IDWriteTextFormat* smallFormat = Format(12.0f * k, DWRITE_FONT_WEIGHT_NORMAL);
         IDWriteTextFormat* titleFormat = Format(14.0f * k, DWRITE_FONT_WEIGHT_SEMI_BOLD);
@@ -659,6 +936,8 @@ D2D1_RECT_F Overlay::Impl::DrawSettings(const OverlayInfo& info, const Palette& 
         MakeText(L10n(L"Görünüm (0–6)", L"View (0–6)"), smallFormat, kUnbounded, b.section);
         MakeText(L10n(L"Ölçüyü kopyala", L"Copy size"), smallFormat, kUnbounded, b.copy);
         MakeText(L"C", smallFormat, kUnbounded, b.copyKey);
+        MakeText(PrinterButtonText(s), regular, kUnbounded, b.printerLabel);
+        MakeText(L"›", regular, kUnbounded, b.printerChevron);
         float labelW = 0.0f;
         float textH = 0.0f;
         for (size_t i = 0; i < toggleCount; ++i) {
@@ -676,19 +955,34 @@ D2D1_RECT_F Overlay::Impl::DrawSettings(const OverlayInfo& info, const Palette& 
             viewW = std::max(viewW, b.views[i].width);
             viewH = std::max(viewH, b.views[i].height);
         }
-        b.btnH = std::ceil(std::max(22.0f * k, viewH + 8.0f * k));
+        b.btnH = std::ceil(std::max({22.0f * k, viewH + 8.0f * k, b.printerLabel.height + 8.0f * k}));
         const float minBtnW = std::ceil(viewW + 14.0f * k);
         const float rowsW = b.switchW + b.labelGap + labelW + b.keyGap + b.keyW;
         const float copyW = b.copy.width + 2.0f * (b.copyKey.width + 18.0f * k);
-        // Width so the view buttons fit in at least two rows (4 + 3).
         const float viewsMinW = 4.0f * minBtnW + 3.0f * b.btnGap;
-        b.innerW = std::ceil(std::max({b.title.width, rowsW, copyW, viewsMinW, b.section.width}));
+        const float printerRowW = b.printerLabel.width + b.printerChevron.width + 34.0f * k;
+        float customRowW = 0.0f;
+        if (b.custom) {
+            MakeText(customCaption, smallFormat, kUnbounded, b.customCaption);
+            float fieldTextW = 0.0f;
+            for (int axis = 0; axis < 3; ++axis) {
+                MakeText(customFieldLabel(axis), smallFormat, kUnbounded, b.customFields[axis]);
+                fieldTextW = std::max(fieldTextW, b.customFields[axis].width);
+            }
+            const float minFieldW = std::ceil(fieldTextW + 18.0f * k);
+            customRowW = 3.0f * minFieldW + 2.0f * b.btnGap;
+            customRowW = std::max(customRowW, b.customCaption.width);
+        }
+        b.innerW = std::ceil(std::max({b.title.width, rowsW, copyW, viewsMinW, b.section.width, printerRowW, customRowW}));
         b.cols = std::clamp(static_cast<int>(std::floor((b.innerW + b.btnGap) / (minBtnW + b.btnGap))), 1, kViews);
         b.viewRows = (kViews + b.cols - 1) / b.cols;
         const float rows = static_cast<float>(toggleCount);
         const float viewRows = static_cast<float>(b.viewRows);
+        const float customExtra =
+            b.custom ? (b.btnGap + b.customCaption.height + b.btnGap + b.btnH) : 0.0f;
         b.width = b.innerW + 2.0f * b.padX;
-        b.height = b.padY + b.title.height + b.titleGap + rows * b.rowH + (rows - 1.0f) * b.rowGap + b.sepGap +
+        b.height = b.padY + b.title.height + b.titleGap + b.btnH + customExtra + b.sepGap +
+                   std::max(1.0f, S) + b.sepGap + rows * b.rowH + (rows - 1.0f) * b.rowGap + b.sepGap +
                    std::max(1.0f, S) + b.sepGap + b.section.height + b.sectionGap + viewRows * b.btnH +
                    (viewRows - 1.0f) * b.btnGap + 2.0f * b.btnGap + b.btnH + b.padY;
         b.width = std::ceil(b.width);
@@ -770,7 +1064,57 @@ D2D1_RECT_F Overlay::Impl::DrawSettings(const OverlayInfo& info, const Palette& 
     Text(built.title, innerL, std::round(y), palette.text);
     y += built.title.height + built.titleGap;
 
-    // On/off rows: [switch] label ........ key
+    // Button drawing (printer row, custom fields, views, copy): same look as the "Open with" buttons.
+    auto drawButton = [&](const D2D1_RECT_F& r, OverlayHitKind kind, int index) {
+        const float pillR = 5.0f * k;
+        const bool hovered = isHover(kind, index);
+        Fill(r, pillR, subtle);
+        if (isPressed(kind, index)) {
+            Fill(r, pillR, WithAlpha(accent, 0.34f));
+        } else if (hovered) {
+            Fill(r, pillR, WithAlpha(accent, 0.22f));
+        }
+        Stroke(r, pillR, hovered ? WithAlpha(accent, 0.6f) : palette.border, stroke);
+        if (hits) hits->push_back(OverlayHitRect{r.left, r.top, r.right, r.bottom, index, kind});
+    };
+
+    // Printer selector + optional custom X/Y/Z fields.
+    const D2D1_RECT_F printerButton{std::round(innerL), std::round(y), std::round(innerR),
+                                    std::round(y + built.btnH)};
+    drawButton(printerButton, OverlayHitKind::PrinterOpen, 0);
+    Text(built.printerLabel, std::round(printerButton.left + 10.0f * k),
+         std::round((printerButton.top + printerButton.bottom - built.printerLabel.height) * 0.5f), palette.text);
+    Text(built.printerChevron, std::round(printerButton.right - 10.0f * k - built.printerChevron.width),
+         std::round((printerButton.top + printerButton.bottom - built.printerChevron.height) * 0.5f), palette.dim);
+    y += built.btnH;
+    if (built.custom) {
+        y += built.btnGap;
+        Text(built.customCaption, std::round(innerL), std::round(y),
+             info.customEditField >= 0 ? accent : palette.dim);
+        y += built.customCaption.height + built.btnGap;
+        const float fieldW = (built.innerW - 2.0f * built.btnGap) / 3.0f;
+        for (int axis = 0; axis < 3; ++axis) {
+            const float x0 = innerL + static_cast<float>(axis) * (fieldW + built.btnGap);
+            const D2D1_RECT_F field{std::round(x0), std::round(y), std::round(x0 + fieldW),
+                                    std::round(y + built.btnH)};
+            drawButton(field, OverlayHitKind::CustomField, axis);
+            if (info.customEditField == axis) {
+                Fill(field, 5.0f * k, WithAlpha(accent, 0.16f));
+                Stroke(field, 5.0f * k, accent, std::max(1.0f, 1.4f * k));
+            }
+            const TextBox& text = built.customFields[axis];
+            Text(text, std::round((field.left + field.right - text.width) * 0.5f),
+                 std::round((field.top + field.bottom - text.height) * 0.5f), palette.text);
+        }
+        y += built.btnH;
+    }
+
+    // Separator + on/off rows.
+    y += built.sepGap;
+    brush->SetColor(palette.border);
+    const float lineH = std::max(1.0f, std::round(S));
+    dc->FillRectangle(D2D1::RectF(innerL, std::round(y), innerR, std::round(y) + lineH), brush.Get());
+    y += lineH + built.sepGap;
     const D2D1_COLOR_F knobOn = info.darkTheme ? Rgba(0.09f, 0.09f, 0.10f, 1.0f) : Rgba(1.0f, 1.0f, 1.0f, 1.0f);
     for (size_t i = 0; i < toggleCount; ++i) {
         const int id = static_cast<int>(toggles[i].id);
@@ -812,25 +1156,11 @@ D2D1_RECT_F Overlay::Impl::DrawSettings(const OverlayInfo& info, const Palette& 
     // Separator + "View (0–6)"
     y += built.sepGap;
     brush->SetColor(palette.border);
-    dc->FillRectangle(D2D1::RectF(innerL, std::round(y), innerR, std::round(y) + std::max(1.0f, std::round(S))),
-                      brush.Get());
-    y += std::max(1.0f, S) + built.sepGap;
+    dc->FillRectangle(D2D1::RectF(innerL, std::round(y), innerR, std::round(y) + lineH), brush.Get());
+    y += lineH + built.sepGap;
     Text(built.section, innerL, std::round(y), palette.dim);
     y += built.section.height + built.sectionGap;
 
-    // Button drawing (views + copy): same look as the "Open with" buttons.
-    auto drawButton = [&](const D2D1_RECT_F& r, OverlayHitKind kind, int index) {
-        const float pillR = 5.0f * k;
-        const bool hovered = isHover(kind, index);
-        Fill(r, pillR, subtle);
-        if (isPressed(kind, index)) {
-            Fill(r, pillR, WithAlpha(accent, 0.34f));
-        } else if (hovered) {
-            Fill(r, pillR, WithAlpha(accent, 0.22f));
-        }
-        Stroke(r, pillR, hovered ? WithAlpha(accent, 0.6f) : palette.border, stroke);
-        if (hits) hits->push_back(OverlayHitRect{r.left, r.top, r.right, r.bottom, index, kind});
-    };
     const float cellW = (built.innerW - static_cast<float>(built.cols - 1) * built.btnGap) / static_cast<float>(built.cols);
     for (int i = 0; i < kViews; ++i) {
         const int r = i / built.cols;
@@ -1027,7 +1357,12 @@ bool Overlay::Impl::DrawOpenWithBar(const OverlayInfo& info, const Palette& pale
         if (hovered->isMore) {
             hint = L10n(L"Başka bir programla aç…", L"Open with another program…");
         } else {
-            hint = UiTurkish() ? hovered->label + L" ile aç" : L"Open with " + hovered->label;
+            if (UiChinese())
+                hint = L"用 " + hovered->label + L" 打开";
+            else if (UiTurkish())
+                hint = hovered->label + L" ile aç";
+            else
+                hint = L"Open with " + hovered->label;
             if (hovered->isDefault) hint += L10n(L" · varsayılan (Enter)", L" · default (Enter)");
         }
         TextBox hintBox;
@@ -1082,7 +1417,13 @@ D2D1_RECT_F Overlay::Impl::DrawInfoPanel(const OverlayInfo& info, const Palette&
         add(info.sizeLine, sizeFormat, palette.text);
         add(info.warningLine, body, palette.warning);
         // The plate warning is shown even with P off (short text in a narrow pane).
-        if (!info.plateFits) add(L10n(L"K1 Max: SIĞMIYOR", L"K1 Max: DOES NOT FIT"), body, palette.warning);
+        if (!info.plateFits) {
+            const PrinterVolume printer =
+                ResolvePrinterVolume(info.settings.printerPreset, info.settings.customPrinterMm);
+            const std::wstring warning = PrinterDisplayName(printer) + (UiChinese() ? L"：" : L": ") +
+                                         L10n(L"SIĞMIYOR", L"DOES NOT FIT");
+            add(warning, body, palette.warning);
+        }
     } else {
         add(info.fileName, nameFormat, palette.text);
         add(info.sizeLine, sizeFormat, palette.text);
@@ -1171,7 +1512,7 @@ D2D1_RECT_F Overlay::Impl::DrawHelp(const OverlayInfo& info, const Palette& pale
         {L"5 / 6", L10n(L"üst / alt", L"top / bottom"), -1},
         {L"G", L10n(L"ızgara (ölçüm tablası)", L"grid (measuring plate)"), s.showGrid ? 1 : 0},
         {L"B", L10n(L"sınır kutusu ve ölçüler", L"bounding box and dimensions"), s.showBBox ? 1 : 0},
-        {L"P", L10n(L"K1 Max tablası (300 mm)", L"K1 Max build plate (300 mm)"), s.showPlate ? 1 : 0},
+        {L"P", L10n(L"yapı plakası", L"build plate"), s.showPlate ? 1 : 0},
         {L"O", L10n(L"askıda yüzeyler", L"overhangs"), s.overhang ? 1 : 0},
         {L"E", L10n(L"kenar çizgileri", L"edge lines"), s.showEdges ? 1 : 0},
         {L"W", L10n(L"tel kafes", L"wireframe"), s.wireframe ? 1 : 0},

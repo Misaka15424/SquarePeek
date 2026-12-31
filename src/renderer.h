@@ -12,7 +12,7 @@
 // * azimuthDeg / elevationDeg are defined EXACTLY by ViewDirection() / ViewUp() (below).
 // * Fit is computed from the MODEL; grid lines do not affect it. Exceptions:
 //   with showBBox on, the 8 bounding box corners (so the box and X/Y/Z labels stay inside the window); with
-//   showPlate on, the 4 corners of the K1 Max plate also take part (at zoom 1 the whole plate is visible).
+//   showPlate on, the 4 corners of the selected build plate also take part (at zoom 1 the whole plate is visible).
 //   Both are off for thumbnails: the fit is based on the model only.
 
 #include <d3d11.h>
@@ -127,8 +127,6 @@ inline bool IsDarkBackground(const DirectX::XMFLOAT3& background) {
 // Measurement grid layout — pure function; the renderer and the overlay use the same result
 // ---------------------------------------------------------------------------------------------
 
-inline constexpr float kPlateSizeMm = 300.0f;   // Creality K1 Max plate 300 × 300 mm
-
 struct GridLayout {
     // Major line spacing (mm). Normally 10; 100, 1000... for very large models.
     float stepMm = 10.0f;
@@ -197,7 +195,9 @@ struct RenderOptions {
     bool showGrid = true;       // F2 measurement grid (grid on the z = 0 plane)
     bool fineGrid = true;       // allow 1 mm lines when zoomed in (false for thumbnails)
     bool showBBox = false;      // F4 bounding box wireframe
-    bool showPlate = false;     // F3 K1 Max plate outline (kPlateSizeMm, centred under the model)
+    bool showPlate = false;     // F3 build plate outline (plateSizeX × plateSizeY, centred under the model)
+    float plateSizeX = 300.0f;  // selected printer build volume, mm
+    float plateSizeY = 300.0f;
     bool overhang = false;      // F7 highlight overhanging (support-needing) faces
     bool wireframe = false;     // draw triangle edges over the solid model
     bool showEdges = true;      // E feature (sharp) edge lines (Mesh::featureEdges, CAD "shaded with edges")
@@ -302,7 +302,8 @@ private:
         float centerY = 0.0f;
         float halfBase = 0.0f;
     };
-    FitFrame ComputeFit(const DirectX::XMMATRIX& view, float aspect, bool includePlate, bool includeBBox) const;
+    FitFrame ComputeFit(const DirectX::XMMATRIX& view, float aspect, bool includePlate, float plateSizeX,
+                        float plateSizeY, bool includeBBox) const;
     void DrawFeatureEdges(const DirectX::XMFLOAT4X4& viewProj, bool dark, float lineScale, float depthOffsetClip,
                           float alphaScale);
     void ReleaseTargets();

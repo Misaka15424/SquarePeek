@@ -538,7 +538,7 @@ bool Renderer::EnsureTargets(UINT width, UINT height, UINT samples) {
 }
 
 Renderer::FitFrame Renderer::ComputeFit(const DirectX::XMMATRIX& view, float aspect, bool includePlate,
-                                        bool includeBBox) const {
+                                        float plateSizeX, float plateSizeY, bool includeBBox) const {
     FitFrame frame;
     if (m_fitPoints.empty() && !includePlate && !includeBBox) {
         frame.halfBase = m_radius;
@@ -562,12 +562,13 @@ Renderer::FitFrame Renderer::ComputeFit(const DirectX::XMMATRIX& view, float asp
     }
     for (const DirectX::XMFLOAT3& source : m_fitPoints) add(source.x, source.y, source.z);
     if (includePlate) {
-        // With the K1 Max plate on, fit the plate's 4 corners too (z = 0 plane).
-        const float h = kPlateSizeMm * 0.5f;
-        add(-h, -h, 0.0f);
-        add(+h, -h, 0.0f);
-        add(+h, +h, 0.0f);
-        add(-h, +h, 0.0f);
+        // With the build plate on, fit its 4 corners too (z = 0 plane).
+        const float hx = std::max(plateSizeX, 1.0f) * 0.5f;
+        const float hy = std::max(plateSizeY, 1.0f) * 0.5f;
+        add(-hx, -hy, 0.0f);
+        add(+hx, -hy, 0.0f);
+        add(+hx, +hy, 0.0f);
+        add(-hx, +hy, 0.0f);
     }
 
     frame.centerX = (minX + maxX) * 0.5f;
@@ -695,11 +696,12 @@ Renderer::LineRanges Renderer::BuildLines(const RenderOptions& options, bool dar
     }
 
     if (options.showPlate) {
-        const float h = kPlateSizeMm * 0.5f;
-        const XMFLOAT3 c0{-h, -h, zGrid};
-        const XMFLOAT3 c1{+h, -h, zGrid};
-        const XMFLOAT3 c2{+h, +h, zGrid};
-        const XMFLOAT3 c3{-h, +h, zGrid};
+        const float hx = std::max(options.plateSizeX, 1.0f) * 0.5f;
+        const float hy = std::max(options.plateSizeY, 1.0f) * 0.5f;
+        const XMFLOAT3 c0{-hx, -hy, zGrid};
+        const XMFLOAT3 c1{+hx, -hy, zGrid};
+        const XMFLOAT3 c2{+hx, +hy, zGrid};
+        const XMFLOAT3 c3{-hx, +hy, zGrid};
         AppendSegment(m_linePlate, c0, c1, plateColor, wPlate);
         AppendSegment(m_linePlate, c1, c2, plateColor, wPlate);
         AppendSegment(m_linePlate, c2, c3, plateColor, wPlate);
@@ -934,10 +936,12 @@ bool Renderer::Render(UINT width, UINT height, const CameraState& camera, const 
                 sceneRadius = std::max(sceneRadius, Distance3(x, y, 0.0f, target.x, target.y, target.z));
     }
     if (options.showPlate) {
-        const float h = kPlateSizeMm * 0.5f;
-        const float cs[2] = {-h, h};
-        for (float x : cs)
-            for (float y : cs)
+        const float hx = std::max(options.plateSizeX, 1.0f) * 0.5f;
+        const float hy = std::max(options.plateSizeY, 1.0f) * 0.5f;
+        const float xs[2] = {-hx, hx};
+        const float ys[2] = {-hy, hy};
+        for (float x : xs)
+            for (float y : ys)
                 sceneRadius = std::max(sceneRadius, Distance3(x, y, 0.0f, target.x, target.y, target.z));
     }
     if (!std::isfinite(sceneRadius)) sceneRadius = 1.0f;
@@ -968,18 +972,20 @@ bool Renderer::Render(UINT width, UINT height, const CameraState& camera, const 
             for (const XMFLOAT3& p : m_fitPoints) grow(p.x, p.y, p.z);
         }
         if (options.showPlate) {
-            const float h = kPlateSizeMm * 0.5f;
-            grow(-h, -h, 0.0f);
-            grow(+h, -h, 0.0f);
-            grow(+h, +h, 0.0f);
-            grow(-h, +h, 0.0f);
+            const float hx = std::max(options.plateSizeX, 1.0f) * 0.5f;
+            const float hy = std::max(options.plateSizeY, 1.0f) * 0.5f;
+            grow(-hx, -hy, 0.0f);
+            grow(+hx, -hy, 0.0f);
+            grow(+hx, +hy, 0.0f);
+            grow(-hx, +hy, 0.0f);
         }
         if (!(fitRadius > 1e-6f) || !std::isfinite(fitRadius)) fitRadius = std::max(m_radius, 1e-3f);
         fitTarget.centerX = 0.0f;
         fitTarget.centerY = 0.0f;
         fitTarget.halfBase = fitRadius * std::max(1.0f, 1.0f / std::max(aspect, 0.01f)) * 1.04f;
     } else {
-        fitTarget = ComputeFit(view, aspect, options.showPlate, options.showBBox);
+        fitTarget = ComputeFit(view, aspect, options.showPlate, options.plateSizeX, options.plateSizeY,
+                               options.showBBox);
     }
     if (!m_fitValid) {
         m_fit = fitTarget;
@@ -1057,7 +1063,7 @@ bool Renderer::Render(UINT width, UINT height, const CameraState& camera, const 
         const double areaPx = std::max(3.14159265 * radiusPx * radiusPx, 1.0);
         const double density = m_edgeLengthMm * pixelsPerMm * 0.5 / areaPx;
         // Scale: ANK-01 box body ~0.07 at 700 px, ~0.1 in a 256 px thumbnail (not faded); ~0.4 in a 64 px
-        // thumbnail and ~0.76 for a 20 mm part in the K1 Max plate view (alpha drops to 0.3).
+        // thumbnail and ~0.76 for a 20 mm part in a 300 mm build-plate view (alpha drops to 0.3).
         const float fade = static_cast<float>(std::clamp(0.15 / std::max(density, 1e-9), 0.3, 1.0));
         DrawFeatureEdges(viewProjStored, dark, options.lineScale, depthOffset, fade);
     }

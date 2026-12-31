@@ -215,6 +215,11 @@ struct SceneArgs {
     bool noOpenWithPath = false;   // --no-path: as if the file path were unknown (no A row)
     bool showHits = false;         // --show-hits: hit rectangles are outlined in magenta
     PreviewSettings settings;      // --autorotate 0|1, --info 0|1, --openwith-bar 0|1 (the rest come from options)
+    // Printer menu / custom size test states (overlay command).
+    bool printerMenu = false;      // --printer-menu
+    int printerVendor = -1;        // --printer-vendor <index> (with --printer-menu)
+    int customEditField = -1;      // --custom-field <axis> [digits]
+    std::wstring customEditText;
 };
 
 bool ParseFloat(const wchar_t* text, float& value) {
@@ -246,6 +251,15 @@ bool ParseBool(const wchar_t* text, bool& value) {
         return true;
     }
     return false;
+}
+
+bool ParseIntRange(const wchar_t* text, int minValue, int maxValue, int& value) {
+    if (!text || !*text) return false;
+    wchar_t* end = nullptr;
+    const long parsed = wcstol(text, &end, 10);
+    if (!end || *end != L'\0' || parsed < minValue || parsed > maxValue) return false;
+    value = static_cast<int>(parsed);
+    return true;
 }
 
 bool ParseViewPreset(const wchar_t* text, ViewPreset& preset) {
@@ -371,6 +385,31 @@ bool ParseSceneFlags(int argc, wchar_t** argv, int first, SceneArgs& args) {
             ok = next(value) && ParseBool(value, args.settings.showInfo);
         } else if (flag == L"--openwith-bar") {
             ok = next(value) && ParseBool(value, args.settings.showOpenWith);
+        } else if (flag == L"--printer") {
+            int preset = 0;
+            ok = next(value) && ParseIntRange(value, 0, kCustomPrinterIndex, preset);
+            if (ok) args.settings.printerPreset = preset;
+        } else if (flag == L"--custom-size") {
+            const wchar_t* x = nullptr;
+            const wchar_t* y = nullptr;
+            const wchar_t* z = nullptr;
+            ok = next(x) && next(y) && next(z) &&
+                 ParseIntRange(x, kMinCustomPrinterMm, kMaxCustomPrinterMm, args.settings.customPrinterMm[0]) &&
+                 ParseIntRange(y, kMinCustomPrinterMm, kMaxCustomPrinterMm, args.settings.customPrinterMm[1]) &&
+                 ParseIntRange(z, kMinCustomPrinterMm, kMaxCustomPrinterMm, args.settings.customPrinterMm[2]);
+        } else if (flag == L"--printer-menu") {
+            args.settingsPanel = true;
+            args.printerMenu = true;
+        } else if (flag == L"--printer-vendor") {
+            ok = next(value) && ParseIntRange(value, 0, kPrinterVendorCount - 1, args.printerVendor);
+        } else if (flag == L"--custom-field") {
+            const wchar_t* text = nullptr;
+            ok = next(value) && ParseIntRange(value, 0, 2, args.customEditField) && next(text);
+            if (ok) {
+                args.settingsPanel = true;
+                args.settings.printerPreset = kCustomPrinterIndex;
+                args.customEditText = text;
+            }
         } else {
             wprintf(L"Unknown option: %s\r\n", flag.c_str());
             return false;
@@ -493,7 +532,6 @@ int RunRenderCommon(const std::wstring& input, const std::wstring& output, Scene
     std::vector<OverlayHitRect> drawnHits;
     if (withOverlay) {
         OverlayInfo info;
-        FillOverlayInfoFromMesh(info, mesh, FileNameOf(input));
         FillOverlayInfoFromFrame(info, renderer.LastFrame(), mesh);
         info.settings.showGrid = args.options.showGrid;
         info.settings.showBBox = args.options.showBBox;
@@ -504,10 +542,17 @@ int RunRenderCommon(const std::wstring& input, const std::wstring& output, Scene
         info.settings.showInfo = args.settings.showInfo;
         info.settings.autoRotate = args.settings.autoRotate;
         info.settings.showOpenWith = args.settings.showOpenWith;
+        info.settings.printerPreset = args.settings.printerPreset;
+        for (int axis = 0; axis < 3; ++axis) info.settings.customPrinterMm[axis] = args.settings.customPrinterMm[axis];
+        FillOverlayInfoFromMesh(info, mesh, FileNameOf(input), info.settings);
         info.showHelp = args.helpPanel;
         // the tool reads it from the file path (as if the preview knew the path); --no-path as if it did not
         info.canOpenWith = !args.noOpenWithPath;
         info.showSettings = args.settingsPanel;
+        info.showPrinterList = args.printerMenu;
+        info.printerVendor = args.printerVendor;
+        info.customEditField = args.customEditField;
+        info.customEditText = args.customEditText;
         info.hover = args.hoverTarget;
         if (args.pressTarget) info.pressed = args.hoverTarget;
         info.forceDrawnGear = args.drawnGear;
@@ -564,6 +609,20 @@ int RunRenderCommon(const std::wstring& input, const std::wstring& output, Scene
                 case OverlayHitKind::Toggle: kind = L"toggle"; break;
                 case OverlayHitKind::View: kind = L"view"; break;
                 case OverlayHitKind::CopySize: kind = L"copy"; break;
+                case OverlayHitKind::PrinterOpen: kind = L"printer-open"; break;
+                case OverlayHitKind::PrinterVendor: {
+                    kind = L"vendor";
+                    if (hit.button >= 0 && hit.button < kPrinterVendorCount) name = kPrinterVendors[hit.button].name;
+                    break;
+                }
+                case OverlayHitKind::PrinterPreset: {
+                    kind = L"printer";
+                    if (hit.button >= 0 && hit.button < kPrinterPresetCount) name = kPrinterPresets[hit.button].name;
+                    if (hit.button == kCustomPrinterIndex) name = L"Custom";
+                    break;
+                }
+                case OverlayHitKind::PrinterBack: kind = hit.button == 1 ? L"back(printers)" : L"back(settings)"; break;
+                case OverlayHitKind::CustomField: kind = L"custom-field"; break;
                 case OverlayHitKind::Panel: kind = L"panel"; break;
                 case OverlayHitKind::None: break;
             }
@@ -975,6 +1034,9 @@ void PrintUsage() {
     wprintf(L"                            [--press] hovered item pressed   [--show-hits] hit outlines\r\n");
     wprintf(L"                            [--no-path] as if there were no file path (no A row, no bar)\r\n");
     wprintf(L"                            [--autorotate 0|1] [--info 0|1] [--openwith-bar 0|1]\r\n");
+    wprintf(L"                            [--printer <index>] [--custom-size <x> <y> <z>]\r\n");
+    wprintf(L"                            [--printer-menu] [--printer-vendor <0-6>]  printer vendor/model menu\r\n");
+    wprintf(L"                            [--custom-field <0-2> <digits>]  editing custom X/Y/Z size\r\n");
     wprintf(L"  stlprev-test handlers     <model>   programs that can open the file (none is launched)\r\n");
     wprintf(L"  stlprev-test thumb        <model> <out.bmp> [size] [--inproc]\r\n");
     wprintf(L"  stlprev-test shellthumb   <model> <out.bmp> [size]\r\n");

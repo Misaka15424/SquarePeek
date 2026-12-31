@@ -11,13 +11,18 @@ approximate print weight. Works alongside Creality Print, OrcaSlicer, Bambu Stud
 ## Features
 
 - **Rotatable 3D preview** in Explorer's preview pane (`Alt+P`), drawn with Direct3D 11. Z up, model rests on the plate.
-- **Measuring plate**: 10 mm grid starting at the model's corner, a 300 × 300 mm print bed outline, a bounding box with
-  X / Y / Z dimensions, and a "does not fit" warning.
+- **Measuring plate**: 10 mm grid starting at the model's corner, the selected printer's build plate outline, a
+  bounding box with X / Y / Z dimensions, and a "does not fit" warning against that printer's build volume.
+- **Printer profiles**: pick a vendor, then a model (Creality, Bambu Lab, Prusa, Elegoo, Anycubic, QIDI, Voron).
+  Models from the same vendor with the same X/Y/Z build volume share one entry. A **Custom** option accepts any
+  X / Y / Z from 10 to 5000 mm. Build volumes are the manufacturers' published figures; see `src/printer.h`.
 - **Info line**: size, triangle count, volume and print mass estimate (`print ≈ 76–93 g (20% infill)`).
 - **Overhangs** (faces steeper than 45°), CAD-style **feature edges** and **wireframe**.
 - **Open with** bar: the apps that can open the file (Creality Print, FreeCAD, Cura, …) as one-click buttons.
 - **3MF** packages from Creality Print, OrcaSlicer and Bambu Studio (components, transforms, units).
-- English UI, Turkish when Windows is set to Turkish. Settings are remembered.
+- **UI languages**: English, Turkish and Simplified Chinese (`zh-Hans`), following the Windows display language.
+  Set `STLPREVIEW_LANG=tr|en|zh` to override. Settings, including the selected printer and custom sizes, are
+  remembered.
 - **Double-click is not changed**: your slicer still opens the file.
 
 ## Install
@@ -29,6 +34,19 @@ Download `SquarePeek-Setup-1.1.1.exe` from [Releases](../../releases) and run it
 - Existing thumbnail / preview handlers (e.g. Creality Print's) are backed up and restored on uninstall.
 - Uninstall from **Settings → Apps → Installed apps**.
 
+## Printer build volume
+
+Click the printer row in the settings panel (gear, top right) to choose **vendor → model**, or choose **Custom** and
+click each of the X / Y / Z values: type whole millimetres (10–5000) and press `Enter` (`Esc` cancels).
+The build plate outline and the fit check use the selected printer. `P` shows or hides the plate outline; the
+"does not fit" warning is always shown when the model exceeds the selected volume in X, Y or Z.
+
+The built-in list merges models from the same vendor with identical X/Y/Z build volumes into one option.
+All dimensions are in millimetres and come from manufacturers' public specifications (links and notes are in
+[`docs/printer-profiles.md`](docs/printer-profiles.md) and `src/printer.h`). Always confirm a printer's exact
+usable volume with its manufacturer—the Custom option covers any machine that is missing or has a different
+profile.
+
 ## Shortcuts
 
 Click the preview once, then press `H` to see this list in the pane.
@@ -37,7 +55,7 @@ Click the preview once, then press `H` to see this list in the pane.
 |---|---|---|---|
 | Left drag | Rotate | `G` | Grid |
 | Right / middle drag | Pan | `B` | Bounding box and dimensions |
-| Wheel | Zoom | `P` | Print bed (300 mm) |
+| Wheel | Zoom | `P` | Build plate (selected printer) |
 | Double-click | Reset view | `O` | Overhangs |
 | `0` | Isometric | `E` / `W` | Edges / wireframe |
 | `1`–`6` | Front, back, left, right, top, bottom | `R` | Auto-rotate |
@@ -48,6 +66,11 @@ Click the preview once, then press `H` to see this list in the pane.
 
 Based on common slicer defaults (0.4 mm nozzle, 0.2 mm layers): 2 walls, about 0.8 mm top/bottom shell, 20% infill,
 density 1.24 g/cm³. Shown as a ±10% range. It is a rough guide, not a slicer result.
+
+## Known limitations
+
+- A multi-plate 3MF file is currently measured and previewed as one combined model; a whole-model / per-plate
+  preview switch is planned but not implemented yet.
 
 ## Build
 

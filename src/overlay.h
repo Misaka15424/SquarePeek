@@ -61,6 +61,11 @@ enum class OverlayHitKind : int {
     View,       // view button in the settings panel; index = 0..6 (keys 0..6, ViewPreset order)
     CopySize,   // "Copy size" in the settings panel (key C); index = 0
     Panel,      // empty area of the settings panel: swallows the click (no orbit starts), does nothing
+    PrinterOpen,    // "Printer: ..." row in the settings panel; index = 0
+    PrinterVendor,  // vendor row in the printer menu; index = vendor index
+    PrinterPreset,  // row in the printer list; index = preset index or kCustomPrinterIndex
+    PrinterBack,    // "Back"; index = 0: to settings, 1: from a vendor's models back to the vendor list
+    CustomField,    // X/Y/Z value in the custom printer section; index = 0..2
 };
 
 // On/off rows in the settings panel (keys: G B P O E W R I A).
@@ -99,7 +104,7 @@ struct OverlayInfo {
     std::wstring volumeLine;      // "Volume: 30.0 cm³ · print ≈ 22 g (15% infill)" ; if the mesh is open
                                   // "Volume: ≈ ..." ; empty if unknown, or if open and without volume
     std::wstring warningLine;     // "Open edges: 12 (mesh not closed)" ; empty if none (drawn in the warning colour)
-    std::wstring plateLine;       // "K1 Max (300 × 300 × 300 mm): fits" | "...: DOES NOT FIT"
+    std::wstring plateLine;       // "<printer> (X × Y × Z mm): fits" | "...: DOES NOT FIT"
                                   // ("fits" only when P is on, "DOES NOT FIT" is always shown)
     bool plateFits = true;        // sets the plateLine colour (warning colour if it does not fit)
 
@@ -112,6 +117,10 @@ struct OverlayInfo {
     // --- state (filled by the caller) ---
     PreviewSettings settings;     // which lines are shown + on/off marks in the help panel
     bool showHelp = false;        // H: help panel
+    bool showPrinterList = false; // settings panel: printer preset list instead of the main page
+    int printerVendor = -1;       // printer menu: -1 = vendor list, >=0 = models of that vendor
+    int customEditField = -1;     // settings panel: 0..2 while typing a custom X/Y/Z size, -1 otherwise
+    std::wstring customEditText;  // digits typed so far; empty means "show the current value"
     bool canOpenWith = false;     // file path known: "A" (and "Enter" if the bar is on) row in the help panel
     std::wstring toast;           // short notification ("Copied: ..."); empty = none
     float toastAlpha = 1.0f;      // 0..1 (fade out)
@@ -135,7 +144,11 @@ struct OverlayInfo {
 
 // Fills the text fields from mesh statistics (fileName, sizeLine, trianglesLine, volumeLine,
 // warningLine, plateLine, plateFits). Does not touch other fields.
-void FillOverlayInfoFromMesh(OverlayInfo& info, const Mesh& mesh, const std::wstring& fileName);
+void FillOverlayInfoFromMesh(OverlayInfo& info, const Mesh& mesh, const std::wstring& fileName,
+                             const PreviewSettings& settings = PreviewSettings{});
+
+// Updates only plateLine / plateFits for the printer selected in settings (cheap; call when the printer changes).
+void FillPrinterInfo(OverlayInfo& info, const Mesh& mesh, const PreviewSettings& settings);
 
 // Fills gridStepMm / gridFineStepMm and the dimension labels (labels) from the last frame. If frame.valid is
 // false, sets gridStepMm = 0 and clears labels. Does not touch other fields.

@@ -49,7 +49,8 @@ profile.
 
 ## Shortcuts
 
-Click the preview once, then press `H` to see this list in the pane.
+Click the preview once, then press `H` to show the controls that are not already listed in the settings panel
+(mouse gestures, `Enter`, and how to reach settings or this help).
 
 | Key / mouse | Action | Key | Action |
 |---|---|---|---|

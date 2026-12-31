@@ -1501,37 +1501,24 @@ D2D1_RECT_F Overlay::Impl::DrawHelp(const OverlayInfo& info, const Palette& pale
         int state;   // -1: none, 0: off, 1: on
     };
     const PreviewSettings& s = info.settings;
+    // Only what is not already visible in the settings panel: mouse gestures, the default-open key,
+    // and how to reach the settings / this help. Toggles, view presets and Copy size live in settings.
     const Row allRows[] = {
         {L10n(L"Sol sürükle", L"Left drag"), L10n(L"döndür", L"rotate"), -1},
         {L10n(L"Sağ / orta sürükle", L"Right / middle drag"), L10n(L"kaydır", L"pan"), -1},
         {L10n(L"Tekerlek", L"Wheel"), L10n(L"yakınlaştır / uzaklaştır", L"zoom in / out"), -1},
         {L10n(L"Çift tık", L"Double-click"), L10n(L"görünümü sıfırla", L"reset view"), -1},
-        {L"0", L10n(L"izometrik görünüm", L"isometric view"), -1},
-        {L"1 / 2", L10n(L"ön / arka", L"front / back"), -1},
-        {L"3 / 4", L10n(L"sol / sağ", L"left / right"), -1},
-        {L"5 / 6", L10n(L"üst / alt", L"top / bottom"), -1},
-        {L"G", L10n(L"ızgara (ölçüm tablası)", L"grid (measuring plate)"), s.showGrid ? 1 : 0},
-        {L"B", L10n(L"sınır kutusu ve ölçüler", L"bounding box and dimensions"), s.showBBox ? 1 : 0},
-        {L"P", L10n(L"yapı plakası", L"build plate"), s.showPlate ? 1 : 0},
-        {L"O", L10n(L"askıda yüzeyler", L"overhangs"), s.overhang ? 1 : 0},
-        {L"E", L10n(L"kenar çizgileri", L"edge lines"), s.showEdges ? 1 : 0},
-        {L"W", L10n(L"tel kafes", L"wireframe"), s.wireframe ? 1 : 0},
-        {L"R", L10n(L"otomatik döndürme", L"auto-rotate"), s.autoRotate ? 1 : 0},
-        {L"I", L10n(L"bilgi yazıları", L"info text"), s.showInfo ? 1 : 0},
-        {L"A", L10n(L"birlikte aç çubuğu", L"open-with bar"), s.showOpenWith ? 1 : 0},
         {L"Enter", L10n(L"varsayılan programla aç", L"open with default program"), -1},
-        {L"C", L10n(L"ölçüyü panoya kopyala", L"copy size to clipboard"), -1},
         {L"⚙", L10n(L"ayarlar (sağ üst, fareyle)", L"settings (top right, mouse)"), -1},
         {L"H", L10n(L"bu yardım", L"this help"), -1},
     };
     constexpr size_t kMaxRows = sizeof(allRows) / sizeof(allRows[0]);
-    // "A" / "Enter" only if the file path is known (Enter also needs the bar on); otherwise the key is not ours.
+    // "Enter" only if the file path is known and the open-with bar is on; otherwise the key is not ours.
     Row rows[kMaxRows] = {};
     size_t rowCount = 0;
     for (const Row& row : allRows) {
-        const bool isA = std::wcscmp(row.key, L"A") == 0;
         const bool isEnter = std::wcscmp(row.key, L"Enter") == 0;
-        if ((isA || isEnter) && !info.canOpenWith) continue;
+        if (isEnter && !info.canOpenWith) continue;
         if (isEnter && !s.showOpenWith) continue;
         rows[rowCount++] = row;
     }

@@ -191,13 +191,25 @@ inline bool FineGridVisible(const GridLayout& grid, float pixelsPerMm, float lin
 // Render options
 // ---------------------------------------------------------------------------------------------
 
+// A build-plate outline on the z = 0 plane, scene space (mm). Used to draw every plate of a multi-plate 3MF
+// when plate preview is off.
+struct PlateOutline {
+    float minX = 0.0f;
+    float minY = 0.0f;
+    float maxX = 0.0f;
+    float maxY = 0.0f;
+};
+
 struct RenderOptions {
-    bool showGrid = true;       // F2 measurement grid (grid on the z = 0 plane)
+    bool showGrid = true;       // F2 measurement grid on the z = 0 plane. With showPlate on it fills the plate outline(s)
     bool fineGrid = true;       // allow 1 mm lines when zoomed in (false for thumbnails)
     bool showBBox = false;      // F4 bounding box wireframe
-    bool showPlate = false;     // F3 build plate outline (plateSizeX × plateSizeY, centred under the model)
+    bool showPlate = false;     // F3 build plate outline(s); also clips the grid to each plate when showGrid is on
     float plateSizeX = 300.0f;  // selected printer build volume, mm
     float plateSizeY = 300.0f;
+    // When non-empty these outlines are drawn instead of the single centred plateSizeX × plateSizeY rectangle,
+    // and the plate corners take part in the fit. Used for multi-plate 3MF in whole-model mode.
+    std::vector<PlateOutline> plateOutlines;
     bool overhang = false;      // F7 highlight overhanging (support-needing) faces
     bool wireframe = false;     // draw triangle edges over the solid model
     bool showEdges = true;      // E feature (sharp) edge lines (Mesh::featureEdges, CAD "shaded with edges")
@@ -302,8 +314,7 @@ private:
         float centerY = 0.0f;
         float halfBase = 0.0f;
     };
-    FitFrame ComputeFit(const DirectX::XMMATRIX& view, float aspect, bool includePlate, float plateSizeX,
-                        float plateSizeY, bool includeBBox) const;
+    FitFrame ComputeFit(const DirectX::XMMATRIX& view, float aspect, const RenderOptions& options) const;
     void DrawFeatureEdges(const DirectX::XMFLOAT4X4& viewProj, bool dark, float lineScale, float depthOffsetClip,
                           float alphaScale);
     void ReleaseTargets();

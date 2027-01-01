@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(StlPreviewExplorer LANGUAGES CXX RC)
+project(StlPreviewExplorer LANGUAGES C CXX RC)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -56,6 +56,7 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/$<CONFIG>")
 add_library(stlpreview SHARED
     src/dllmain.cpp
     src/i18n.cpp
+    src/third_party/miniz/miniz_tinfl.c
     src/stl_mesh.cpp
     src/model_loader.cpp
     src/model_3mf.cpp
@@ -96,6 +97,7 @@ add_executable(stlprev-test
     tools/test_main.cpp
     tools/reg_test.cpp
     src/i18n.cpp
+    src/third_party/miniz/miniz_tinfl.c
     src/registration.cpp
     src/stl_mesh.cpp
     src/model_loader.cpp
@@ -112,6 +114,11 @@ target_link_libraries(stlprev-test PRIVATE
     d3d11 dxgi d2d1 dwrite xmllite ole32 oleaut32 uuid shlwapi user32 gdi32 advapi32
     shell32 windowscodecs
 )
+
+if(MSVC)
+    # Third-party inflate implementation (miniz): silence its warnings, keep /W4 for our code.
+    set_source_files_properties(src/third_party/miniz/miniz_tinfl.c PROPERTIES COMPILE_OPTIONS "/w")
+endif()
 
 # Icon and version info (src/app.rc, assets/app.ico): embedded in the three binaries.
 set_source_files_properties(src/app.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/assets/app.ico")

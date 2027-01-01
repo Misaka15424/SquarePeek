@@ -1,4 +1,4 @@
-﻿Unicode true
+Unicode true
 
 ; SquarePeek installer (NSIS 3) - MACHINE-WIDE. Requires admin rights; this signed installer must be the only admin
 ; entry point on the machine (install-machine*.cmd is for developers only).
@@ -9,7 +9,7 @@
 
 !define APP_NAME "SquarePeek"
 !ifndef APP_VERSION
-  !define APP_VERSION "1.1.1"
+  !define APP_VERSION "1.2.0"
 !endif
 !define APP_PUBLISHER "STLPreview"
 !define APP_KEY "Software\STLPreview"

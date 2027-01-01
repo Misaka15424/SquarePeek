@@ -36,6 +36,21 @@ enum ModelLoadFlags : uint32_t {
     kModelLoadSkipFeatureEdges = 1u << 1,
 };
 
+// Print plate metadata from a slicer's 3MF package (Bambu Studio / OrcaSlicer model_settings.config).
+struct ModelPlate {
+    int id = 0;            // plater_id (1-based in Bambu/Orca files)
+    std::wstring name;     // plater_name (may be empty)
+    // Geometry of this plate on its own (size in mm, transforms applied). Valid when hasSize is true.
+    // Used to check each plate against the printer separately when the whole multi-plate model is loaded.
+    bool hasSize = false;
+    double size[3] = {0.0, 0.0, 0.0};
+    // Build-bed outline of this plate in the LOADED mesh's scene space (XY mm, z = 0): minX, minY, maxX, maxY.
+    // Valid when hasBed is true. The layout comes from the slicer's shared-scene grid (printable area and a 20%
+    // gap between plates). In a whole-model load the outline keeps the plate's position in that scene.
+    bool hasBed = false;
+    double bed[4] = {0.0, 0.0, 0.0, 0.0};
+};
+
 // State of Mesh::featureEdges.
 enum class FeatureEdgeStatus : uint8_t {
     Skipped = 0,   // not requested, mesh too large (> kTopologyMaxTriangles), out of memory or time
@@ -125,6 +140,10 @@ struct Mesh {
     int64_t openEdges = -1;
     // 3MF: number of merged build items. STL: 1.
     uint32_t objectCount = 1;
+    // 3MF print plates found in Metadata/model_settings.config. Empty when the package has no plate metadata.
+    std::vector<ModelPlate> plates;
+    // -1 = the whole model (all plates); otherwise 0-based index into `plates` (that plate only).
+    int plateIndex = -1;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -154,7 +173,7 @@ bool IsSupportedModelExtension(const wchar_t* fileNameOrExt);
 // Does not throw (std::bad_alloc included; caught and turned into an error message).
 bool LoadModel(const void* data, size_t size, const wchar_t* fileNameOrExtHint, uint32_t maxTriangles,
                Mesh& out, std::wstring& error, uint32_t flags = kModelLoadDefault,
-               uint32_t loadBudgetMs = kPreviewLoadBudgetMs);
+               uint32_t loadBudgetMs = kPreviewLoadBudgetMs, int plateIndex = -1);
 
 // ---------------------------------------------------------------------------------------------
 // Formatting helpers (in model_loader.cpp; locale-INDEPENDENT). Separators depend on the UI language

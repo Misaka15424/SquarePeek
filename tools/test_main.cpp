@@ -220,6 +220,9 @@ struct SceneArgs {
     int printerVendor = -1;        // --printer-vendor <index> (with --printer-menu)
     int customEditField = -1;      // --custom-field <axis> [digits]
     std::wstring customEditText;
+    int plateCount = 0;            // --plate-count <n>
+    int plateIndex = 0;            // --plate-index <i>
+    std::wstring plateName;        // --plate-name <text>
 };
 
 bool ParseFloat(const wchar_t* text, float& value) {
@@ -386,9 +389,9 @@ bool ParseSceneFlags(int argc, wchar_t** argv, int first, SceneArgs& args) {
         } else if (flag == L"--openwith-bar") {
             ok = next(value) && ParseBool(value, args.settings.showOpenWith);
         } else if (flag == L"--printer") {
-            int preset = 0;
-            ok = next(value) && ParseIntRange(value, 0, kCustomPrinterIndex, preset);
-            if (ok) args.settings.printerPreset = preset;
+            int presetIndex = 0;
+            ok = next(value) && ParseIntRange(value, 0, kCustomPrinterIndex, presetIndex);
+            if (ok) args.settings.printerPreset = presetIndex;
         } else if (flag == L"--custom-size") {
             const wchar_t* x = nullptr;
             const wchar_t* y = nullptr;
@@ -410,6 +413,17 @@ bool ParseSceneFlags(int argc, wchar_t** argv, int first, SceneArgs& args) {
                 args.settings.printerPreset = kCustomPrinterIndex;
                 args.customEditText = text;
             }
+        } else if (flag == L"--plate-preview") {
+            ok = next(value) && ParseBool(value, args.settings.platePreview);
+        } else if (flag == L"--plate-count") {
+            ok = next(value) && ParseIntRange(value, 0, 1000, args.plateCount);
+        } else if (flag == L"--plate-index") {
+            ok = next(value) && ParseIntRange(value, 0, 999, args.plateIndex);
+        } else if (flag == L"--plate-name") {
+            ok = next(value);
+            if (ok) args.plateName = value;
+        } else if (flag == L"--ui-language") {
+            ok = next(value) && ParseIntRange(value, 0, 3, args.settings.uiLanguage);
         } else {
             wprintf(L"Unknown option: %s\r\n", flag.c_str());
             return false;
@@ -500,12 +514,62 @@ int RunInfo(const std::wstring& input) {
     return 0;
 }
 
+// Lists the 3MF print plates from Metadata/model_settings.config and validates that each plate can be loaded
+// on its own (triangle/object counts and size are for that plate only).
+int RunPlates(const std::wstring& input) {
+    std::vector<uint8_t> bytes;
+    std::wstring error;
+    if (!ReadFileAll(input.c_str(), bytes, error)) {
+        wprintf(L"Could not read file: %s\r\n", error.c_str());
+        return 2;
+    }
+    const uint32_t flags = kModelLoadSkipTopology | kModelLoadSkipFeatureEdges;
+    Mesh whole;
+    if (!LoadModel(bytes.data(), bytes.size(), input.c_str(), kTestTriangleBudget, whole, error, flags, 0, -1)) {
+        wprintf(L"Could not load model: %s\r\n", error.c_str());
+        return 3;
+    }
+    wprintf(L"Whole model: triangles %s, objects %s, plates %zu\r\n",
+            FormatCountTr(whole.sourceTriangleCount).c_str(), FormatCountTr(whole.objectCount).c_str(),
+            whole.plates.size());
+    for (size_t i = 0; i < whole.plates.size(); ++i) {
+        Mesh plate;
+        if (!LoadModel(bytes.data(), bytes.size(), input.c_str(), kTestTriangleBudget, plate, error, flags, 0,
+                       static_cast<int>(i))) {
+            wprintf(L"  [%zu] FAILED: %s\r\n", i, error.c_str());
+            return 3;
+        }
+        wprintf(L"  [%zu] id=%d name=\"%s\" triangles=%s objects=%s size=%s", i, whole.plates[i].id,
+                whole.plates[i].name.c_str(), FormatCountTr(plate.sourceTriangleCount).c_str(),
+                FormatCountTr(plate.objectCount).c_str(), FormatSizeText(plate).c_str());
+        if (whole.plates[i].hasBed) {
+            wprintf(L" bed=(%.1f,%.1f)-(%.1f,%.1f)", whole.plates[i].bed[0], whole.plates[i].bed[1],
+                    whole.plates[i].bed[2], whole.plates[i].bed[3]);
+        }
+        if (whole.plates[i].hasSize) {
+            wprintf(L" stored=(%.2f,%.2f,%.2f)", whole.plates[i].size[0], whole.plates[i].size[1],
+                    whole.plates[i].size[2]);
+        }
+        wprintf(L"\r\n");
+    }
+    return 0;
+}
+
 // Shared by render and overlay: loads the model, draws it, optionally adds the overlay, saves a BMP.
 int RunRenderCommon(const std::wstring& input, const std::wstring& output, SceneArgs& args, bool withOverlay) {
     Mesh mesh;
     const int loadResult = LoadMeshFromFile(input, mesh, kModelLoadDefault);
     if (loadResult != 0) return loadResult;
     wprintf(L"%s\r\n", MeshSummaryLine(mesh).c_str());
+    {
+        // Same plate handling as the preview: selected printer bed size and per-plate outlines for whole models.
+        const PrinterVolume printer = ResolvePrinterVolume(args.settings.printerPreset, args.settings.customPrinterMm);
+        args.options.plateSizeX = printer.x;
+        args.options.plateSizeY = printer.y;
+        PreviewSettings effective = args.settings;
+        effective.showPlate = args.options.showPlate;
+        ApplyPlateOutlines(args.options, effective, mesh);
+    }
 
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
@@ -543,8 +607,13 @@ int RunRenderCommon(const std::wstring& input, const std::wstring& output, Scene
         info.settings.autoRotate = args.settings.autoRotate;
         info.settings.showOpenWith = args.settings.showOpenWith;
         info.settings.printerPreset = args.settings.printerPreset;
+        info.settings.platePreview = args.settings.platePreview;
+        info.settings.uiLanguage = args.settings.uiLanguage;
         for (int axis = 0; axis < 3; ++axis) info.settings.customPrinterMm[axis] = args.settings.customPrinterMm[axis];
         FillOverlayInfoFromMesh(info, mesh, FileNameOf(input), info.settings);
+        info.plateCount = args.plateCount;
+        info.plateIndex = args.plateIndex;
+        info.plateName = args.plateName;
         info.showHelp = args.helpPanel;
         // the tool reads it from the file path (as if the preview knew the path); --no-path as if it did not
         info.canOpenWith = !args.noOpenWithPath;
@@ -623,6 +692,10 @@ int RunRenderCommon(const std::wstring& input, const std::wstring& output, Scene
                 }
                 case OverlayHitKind::PrinterBack: kind = hit.button == 1 ? L"back(printers)" : L"back(settings)"; break;
                 case OverlayHitKind::CustomField: kind = L"custom-field"; break;
+                case OverlayHitKind::PlatePrev: kind = L"plate-prev"; break;
+                case OverlayHitKind::PlateNext: kind = L"plate-next"; break;
+                case OverlayHitKind::PlatePreviewToggle: kind = L"plate-preview-toggle"; break;
+                case OverlayHitKind::LanguageOption: kind = L"language"; break;
                 case OverlayHitKind::Panel: kind = L"panel"; break;
                 case OverlayHitKind::None: break;
             }
@@ -847,6 +920,7 @@ struct PreviewArgs {
         int y = 0;
     };
     std::vector<Step> steps;
+    unsigned long stepWaitMs = 0;   // --step-wait <ms>: extra time to let an async reload finish before capture
 };
 
 int RunPreview(const std::wstring& input, const PreviewArgs& previewArgs) {
@@ -983,7 +1057,7 @@ int RunPreview(const std::wstring& input, const PreviewArgs& previewArgs) {
                 wprintf(L"Step %d: %s %d,%d\r\n", index, step.type == L'c' ? L"click" : L"hover", x, step.y);
             }
             // Wait longer than the double-click time (so consecutive steps do not count as a double-click).
-            pump(std::max<ULONGLONG>(900, GetDoubleClickTime() + 200));
+            pump(std::max<ULONGLONG>({900, static_cast<ULONGLONG>(GetDoubleClickTime() + 200), previewArgs.stepWaitMs}));
             capture(base + L"_" + std::to_wstring(index) + L".bmp");
             ++index;
         }
@@ -1025,6 +1099,7 @@ void PrintUsage() {
     wprintf(L"Usage:\r\n");
     wprintf(L"  stlprev-test selftest               mass estimate and register/unregister self-test\r\n");
     wprintf(L"  stlprev-test info         <model>\r\n");
+    wprintf(L"  stlprev-test plates       <model>   list 3MF print plates and per-plate triangle/object counts\r\n");
     wprintf(L"  stlprev-test render       <model> <out.bmp> [size] [options]\r\n");
     wprintf(L"  stlprev-test overlay      <model> <out.bmp> [width height] [options]\r\n");
     wprintf(L"                            [--help-panel] [--toast <text>] [--dpi <scale>]\r\n");
@@ -1037,6 +1112,8 @@ void PrintUsage() {
     wprintf(L"                            [--printer <index>] [--custom-size <x> <y> <z>]\r\n");
     wprintf(L"                            [--printer-menu] [--printer-vendor <0-6>]  printer vendor/model menu\r\n");
     wprintf(L"                            [--custom-field <0-2> <digits>]  editing custom X/Y/Z size\r\n");
+    wprintf(L"                            [--plate-preview 0|1] [--plate-count <n>] [--plate-index <i>]\r\n");
+    wprintf(L"                            [--plate-name <text>]  3MF plate navigation bar preview\r\n");
     wprintf(L"  stlprev-test handlers     <model>   programs that can open the file (none is launched)\r\n");
     wprintf(L"  stlprev-test thumb        <model> <out.bmp> [size] [--inproc]\r\n");
     wprintf(L"  stlprev-test shellthumb   <model> <out.bmp> [size]\r\n");
@@ -1115,6 +1192,8 @@ int wmain(int argc, wchar_t** argv) {
     int result = 1;
     if (command == L"info") {
         result = RunInfo(input);
+    } else if (command == L"plates") {
+        result = RunPlates(input);
     } else if (command == L"render" || command == L"overlay") {
         const bool overlay = command == L"overlay";
         if (argc < 4 || IsFlag(argv[3])) {
@@ -1179,8 +1258,11 @@ int wmain(int argc, wchar_t** argv) {
                 step.type = L'k';
                 step.x = static_cast<int>(wcstol(argv[++i], nullptr, 0));
                 previewArgs.steps.push_back(step);
+            } else if (std::wcscmp(argv[i], L"--step-wait") == 0 && i + 1 < argc) {
+                previewArgs.stepWaitMs = static_cast<unsigned long>(_wtoi(argv[++i]));
+            } else {
+                previewArgs.seconds = _wtoi(argv[i]);
             }
-            else previewArgs.seconds = _wtoi(argv[i]);
         }
         if (g_inprocOnly && previewArgs.localServer) {
             wprintf(L"--inproc is only used with \"preview\"\r\n");

@@ -13,6 +13,8 @@ approximate print weight. Works alongside Creality Print, OrcaSlicer, Bambu Stud
 - **Rotatable 3D preview** in Explorer's preview pane (`Alt+P`), drawn with Direct3D 11. Z up, model rests on the plate.
 - **Measuring plate**: 10 mm grid starting at the model's corner, the selected printer's build plate outline, a
   bounding box with X / Y / Z dimensions, and a "does not fit" warning against that printer's build volume.
+  With **Build plate** on, the grid fills each plate outline up to its border; in a multi-plate whole-model view
+  every plate gets its own grid and the gaps between plates stay empty.
 - **Printer profiles**: pick a vendor, then a build volume (Creality, Bambu Lab, Prusa, Elegoo, Anycubic, QIDI,
   Voron). Only the deduplicated X/Y/Z build volumes are listed—model names are not shown. A **Custom** option
   accepts any X / Y / Z from 10 to 5000 mm. Build volumes are the manufacturers' published figures; see
@@ -21,14 +23,22 @@ approximate print weight. Works alongside Creality Print, OrcaSlicer, Bambu Stud
 - **Overhangs** (faces steeper than 45°), CAD-style **feature edges** and **wireframe**.
 - **Open with** bar: the apps that can open the file (Creality Print, FreeCAD, Cura, …) as one-click buttons.
 - **3MF** packages from Creality Print, OrcaSlicer and Bambu Studio (components, transforms, units).
-- **UI languages**: English, Turkish and Simplified Chinese (`zh-Hans`), following the Windows display language.
-  Set `STLPREVIEW_LANG=tr|en|zh` to override. Settings, including the selected printer and custom sizes, are
-  remembered.
+- **3MF print plates**: reads `Metadata/model_settings.config` from Bambu Studio / OrcaSlicer packages. Enable
+  the **Plates** button left of the settings gear to show one plate at a time, with previous/next buttons and the
+  plate name/count. The previous/next bar is only shown when the package has more than one plate. Packages without
+  plate metadata automatically stay in whole-model mode. With plate preview off, **Build plate** (`P`) draws one
+  bed outline at each plate's own position, and the fit check is done per plate instead of against the bounding
+  box of the whole combined multi-plate layout. The printer-volume text is shown green when it fits and red when
+  it does not (the colour is the verdict; no extra status words).
+- **UI languages**: English, Turkish and Simplified Chinese (`zh-Hans`). Choose **Language** in settings
+  (System / English / Türkçe / 简体中文); the choice is remembered. By default it follows the Windows display
+  language. Set `STLPREVIEW_LANG=tr|en|zh` to override. Settings, including the selected printer and custom
+  sizes, are remembered.
 - **Double-click is not changed**: your slicer still opens the file.
 
 ## Install
 
-Download `SquarePeek-Setup-1.1.1.exe` from [Releases](../../releases) and run it (one UAC prompt).
+Download `SquarePeek-Setup-1.2.0.exe` from [Releases](../../releases) and run it (one UAC prompt).
 
 - The installer is unsigned, so SmartScreen may warn: **More info → Run anyway**.
 - The first preview after installing can take a few seconds while Windows Defender scans the new files.
@@ -66,8 +76,8 @@ Click the preview once, then press `H` to show the controls that are not already
 
 ## Known limitations
 
-- A multi-plate 3MF file is currently measured and previewed as one combined model; a whole-model / per-plate
-  preview switch is planned but not implemented yet.
+- Plate preview depends on the slicer's optional metadata (`Metadata/model_settings.config`); other 3MF packages
+  without that metadata are shown as one combined model.
 
 ## Build
 
@@ -107,3 +117,5 @@ No network access, no telemetry; files are only read.
 ## License
 
 MIT, see [LICENSE](LICENSE). Based on [DMarkovIT/thumbnail-stl](https://github.com/DMarkovIT/thumbnail-stl) (MIT).
+The ZIP inflate implementation uses [miniz](https://github.com/richgel999/miniz) (MIT); see
+`src/third_party/miniz/LICENSE`.

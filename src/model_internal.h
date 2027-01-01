@@ -45,10 +45,14 @@ bool ParseStlTriangles(const uint8_t* data, size_t size, std::vector<float>& raw
 bool LoadStlWithDeadline(const void* data, size_t size, uint32_t maxTriangles, Mesh& out, std::wstring& error,
                          uint32_t flags, const LoadDeadline& deadline);
 
-// model_3mf.cpp — 3MF package via OPC (msopc) + XmlLite. objectCount = number of merged build items.
+// model_3mf.cpp — 3MF package via OPC (msopc) + XmlLite. objectCount = number of emitted build items.
+// plates = all print plates found in Metadata/model_settings.config (empty when absent). requestedPlate < 0
+// emits the whole model; otherwise that plate (falling back to the whole model when the metadata is missing or
+// the index is invalid); loadedPlate receives the applied index or -1 for the whole model.
 // When time runs out: false and error = kLoadTimeoutMessage (does not throw).
 bool Parse3mfTriangles(const uint8_t* data, size_t size, std::vector<float>& raw, uint32_t& objectCount,
-                       std::wstring& error, const LoadDeadline& deadline);
+                       std::vector<ModelPlate>& plates, int requestedPlate, int& loadedPlate, std::wstring& error,
+                       const LoadDeadline& deadline);
 
 // model_loader.cpp — invalid/degenerate triangle filtering, bounding box, volume, open/feature edges, decimation,
 // translation to scene space. `raw` is consumed (empty on return). sizeGuard (suspicious input only, last-resort

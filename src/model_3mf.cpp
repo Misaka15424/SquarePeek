@@ -29,6 +29,9 @@
 
 using Microsoft::WRL::ComPtr;
 
+extern "C" size_t tinfl_decompress_mem_to_mem(void* pOut_buf, size_t out_buf_len, const void* pSrc_buf,
+                                              size_t src_buf_len, int flags);
+
 namespace {
 
 constexpr wchar_t k3mfModelRelationshipType[] = L"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel";
@@ -102,6 +105,17 @@ struct BuildItem {
     uint32_t objectId = 0;
     std::wstring path;
     Transform transform;
+};
+
+struct PlateInstance {
+    uint32_t objectId = 0;
+    uint32_t instanceId = 0;   // occurrence index of this object among build items
+};
+
+struct PlateRecord {
+    int id = 0;                // plater_id (1-based in Bambu/Orca files)
+    std::wstring name;         // plater_name
+    std::vector<PlateInstance> instances;
 };
 
 // double -> float: an out-of-range value (would be UB) becomes NaN; BuildMeshFromTriangles drops that triangle.
@@ -357,6 +371,165 @@ bool CheckZipDirectory(const uint8_t* data, size_t size, std::wstring& error) {
     return true;
 }
 
+// Reads one entry directly from the ZIP container. Slicer metadata files (Metadata/*.config, *.json) are often not
+// declared in [Content_Types].xml, so OPC does not expose them as parts; this reads the raw central directory and
+// inflates stored (method 0) or deflate (method 8) entries with miniz's tinfl. Metadata is small and optional:
+// failures simply return false (whole-model fallback).
+bool ReadZipEntry(const uint8_t* data, size_t size, const wchar_t* normalizedPath, std::vector<uint8_t>& out) {
+    constexpr uint64_t kMaxMetadataBytes = 16ull << 20;
+    out.clear();
+    if (!data || size < 22) return false;
+    const size_t lowest = size > 22 + 0xFFFF ? size - 22 - 0xFFFF : 0;
+    size_t eocd = SIZE_MAX;
+    for (size_t pos = size - 22 + 1; pos-- > lowest;) {
+        if (Rd32(data + pos) == 0x06054b50) {
+            eocd = pos;
+            break;
+        }
+    }
+    if (eocd == SIZE_MAX) return false;
+    uint64_t entryCount = Rd16(data + eocd + 10);
+    uint64_t cdSize = Rd32(data + eocd + 12);
+    uint64_t cdOffset = Rd32(data + eocd + 16);
+    if ((entryCount == 0xFFFF || cdSize == 0xFFFFFFFFu || cdOffset == 0xFFFFFFFFu) && eocd >= 20 &&
+        Rd32(data + eocd - 20) == 0x07064b50) {
+        const uint64_t zoff = Rd64(data + eocd - 20 + 8);
+        if (zoff <= size && size - static_cast<size_t>(zoff) >= 56 && Rd32(data + zoff) == 0x06064b50) {
+            entryCount = Rd64(data + zoff + 32);
+            cdSize = Rd64(data + zoff + 40);
+            cdOffset = Rd64(data + zoff + 48);
+        }
+    }
+    if (cdOffset > size || cdSize > size - cdOffset) return false;
+
+    std::string target;
+    for (const wchar_t* p = normalizedPath; p && *p; ++p) {
+        wchar_t c = *p;
+        if (c == L'/' && target.empty()) continue;
+        if (c < 0x20 || c > 0x7E) return false;
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c + (L'a' - L'A'));
+        target.push_back(static_cast<char>(c));
+    }
+
+    size_t pos = static_cast<size_t>(cdOffset);
+    const size_t cdEnd = pos + static_cast<size_t>(cdSize);
+    for (uint64_t i = 0; i < entryCount && pos + 46 <= cdEnd; ++i) {
+        if (Rd32(data + pos) != 0x02014b50) break;
+        const uint16_t flags = Rd16(data + pos + 8);
+        const uint16_t method = Rd16(data + pos + 10);
+        const uint64_t compressed = Rd32(data + pos + 20);
+        const uint64_t uncompressed = Rd32(data + pos + 24);
+        const uint16_t nameLen = Rd16(data + pos + 28);
+        const uint16_t extraLen = Rd16(data + pos + 30);
+        const uint16_t commentLen = Rd16(data + pos + 32);
+        const uint32_t localOffset = Rd32(data + pos + 42);
+        const size_t entryLen = 46ull + nameLen + extraLen + commentLen;
+        if (pos + entryLen > cdEnd) break;
+        if (nameLen == target.size()) {
+            const uint8_t* name = data + pos + 46;
+            bool match = true;
+            for (size_t k = 0; k < target.size(); ++k) {
+                uint8_t c = name[k];
+                if (c >= 'A' && c <= 'Z') c = static_cast<uint8_t>(c + ('a' - 'A'));
+                if (c != static_cast<uint8_t>(target[k])) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                if ((flags & 1) != 0 || uncompressed > kMaxMetadataBytes) return false;
+                if (localOffset > size || size - localOffset < 30 || Rd32(data + localOffset) != 0x04034b50)
+                    return false;
+                const uint16_t localNameLen = Rd16(data + localOffset + 26);
+                const uint16_t localExtraLen = Rd16(data + localOffset + 28);
+                const uint64_t dataOffset = static_cast<uint64_t>(localOffset) + 30 + localNameLen + localExtraLen;
+                if (dataOffset > size || compressed > size - dataOffset) return false;
+                if (method == 0) {
+                    if (compressed != uncompressed) return false;
+                    out.assign(data + dataOffset, data + dataOffset + compressed);
+                    return true;
+                }
+                if (method == 8) {
+                    out.resize(static_cast<size_t>(uncompressed));
+                    const size_t got = tinfl_decompress_mem_to_mem(
+                        out.data(), out.size(), data + dataOffset, static_cast<size_t>(compressed), 0);
+                    if (got == static_cast<size_t>(-1) || got != out.size()) {
+                        out.clear();
+                        return false;
+                    }
+                    return true;
+                }
+                return false;
+            }
+        }
+        pos += entryLen;
+    }
+    return false;
+}
+
+// Locale-independent ASCII double (used for the PrintableArea corners in project_settings.config).
+bool ParseAsciiDouble(const char* begin, const char* end, double& value) {
+    auto isSpace = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    while (begin < end && isSpace(*begin)) ++begin;
+    while (end > begin && isSpace(end[-1])) --end;
+    if (begin < end && *begin == '+') ++begin;
+    if (begin >= end) return false;
+    double v = 0.0;
+    const auto result = std::from_chars(begin, end, v);
+    if (result.ec != std::errc() || result.ptr != end || !std::isfinite(v)) return false;
+    value = v;
+    return true;
+}
+
+// Reads the slicer project's printable area from Metadata/project_settings.config (JSON; not an OPC part).
+// The 3MF production extension stores every plate in one shared scene laid out on a grid of those bed cells.
+bool ReadPrintableArea(const uint8_t* data, size_t size, double& widthMm, double& depthMm) {
+    widthMm = 0.0;
+    depthMm = 0.0;
+    std::vector<uint8_t> bytes;
+    if (!ReadZipEntry(data, size, L"/metadata/project_settings.config", bytes) || bytes.empty()) return false;
+    const std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    static constexpr char kKey[] = "\"printable_area\"";
+    const size_t keyPos = text.find(kKey);
+    if (keyPos == std::string::npos) return false;
+    const size_t open = text.find('[', keyPos + sizeof(kKey) - 1);
+    if (open == std::string::npos) return false;
+    const size_t close = text.find(']', open + 1);
+    if (close == std::string::npos) return false;
+
+    double minX = DBL_MAX, minY = DBL_MAX, maxX = -DBL_MAX, maxY = -DBL_MAX;
+    int corners = 0;
+    size_t pos = open + 1;
+    while (pos < close) {
+        const size_t first = text.find('"', pos);
+        if (first == std::string::npos || first >= close) break;
+        const size_t last = text.find('"', first + 1);
+        if (last == std::string::npos || last > close) break;
+        const char* const itemBegin = text.data() + first + 1;
+        const char* const itemEnd = text.data() + last;
+        const char* separator = nullptr;
+        for (const char* c = itemBegin; c < itemEnd; ++c) {
+            if (*c == 'x' || *c == 'X') {
+                separator = c;
+                break;
+            }
+        }
+        double x = 0.0, y = 0.0;
+        if (separator && ParseAsciiDouble(itemBegin, separator, x) && ParseAsciiDouble(separator + 1, itemEnd, y)) {
+            minX = std::min(minX, x);
+            maxX = std::max(maxX, x);
+            minY = std::min(minY, y);
+            maxY = std::max(maxY, y);
+            ++corners;
+        }
+        pos = last + 1;
+    }
+    if (corners < 2 || !(maxX > minX) || !(maxY > minY)) return false;
+    widthMm = maxX - minX;
+    depthMm = maxY - minY;
+    return true;
+}
+
 class ThreeMfReader {
 public:
     ThreeMfReader(std::vector<float>& raw, std::wstring& error, const LoadDeadline& deadline)
@@ -365,7 +538,10 @@ public:
         m_budget.load = &deadline;
     }
 
-    bool Read(const uint8_t* data, size_t size, uint32_t& objectCount) {
+    bool Read(const uint8_t* data, size_t size, uint32_t& objectCount, std::vector<ModelPlate>& outPlates,
+              int requestedPlate, int& loadedPlate) {
+        m_zipData = data;
+        m_zipSize = size;
         if (!CheckZipDirectory(data, size, m_error)) return false;
 
         HRESULT hr = CoCreateInstance(__uuidof(OpcFactory), nullptr, CLSCTX_INPROC_SERVER,
@@ -397,24 +573,100 @@ public:
             return false;
         }
         m_rootScale = root->unitScale;
+        outPlates.clear();
+        loadedPlate = -1;
+
+        // Bambu Studio / OrcaSlicer print plates (optional, slicer-specific extension; not part of 3MF Core).
+        std::vector<PlateRecord> plateRecords;
+        ReadPlateRecords(plateRecords);
+        std::stable_sort(plateRecords.begin(), plateRecords.end(),
+                         [](const PlateRecord& a, const PlateRecord& b) { return a.id < b.id; });
+        outPlates.reserve(plateRecords.size());
+        for (const PlateRecord& record : plateRecords) {
+            ModelPlate plate;
+            plate.id = record.id;
+            plate.name = record.name;
+            outPlates.push_back(std::move(plate));
+        }
+        // Bambu Studio / OrcaSlicer shared scene: plate cells on a grid (ceil(sqrt(N)) columns, 20% gap
+        // between cells). Plate 0's bed covers [0, W] x [0, D], further rows go in -Y. Only the layout is
+        // taken from the project; the outline drawn in the UI is sized to the user's selected printer.
+        double printableWidth = 0.0, printableDepth = 0.0;
+        if (!outPlates.empty() && ReadPrintableArea(data, size, printableWidth, printableDepth)) {
+            const int columns =
+                std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(outPlates.size())))));
+            const double strideX = printableWidth * 1.2;
+            const double strideY = printableDepth * 1.2;
+            for (size_t i = 0; i < outPlates.size(); ++i) {
+                const size_t col = i % static_cast<size_t>(columns);
+                const size_t row = i / static_cast<size_t>(columns);
+                const double x0 = static_cast<double>(col) * strideX;
+                const double y0 = -static_cast<double>(row) * strideY;
+                outPlates[i].hasBed = true;
+                outPlates[i].bed[0] = x0;
+                outPlates[i].bed[1] = y0;
+                outPlates[i].bed[2] = x0 + printableWidth;
+                outPlates[i].bed[3] = y0 + printableDepth;
+            }
+        }
+
+        // Map each printable build item to the plate that lists its (object_id, instance_id).
+        std::vector<int> itemPlate(root->items.size(), -1);
+        if (!plateRecords.empty()) {
+            std::unordered_map<uint32_t, uint32_t> occurrences;
+            for (size_t i = 0; i < root->items.size(); ++i) {
+                const BuildItem& item = root->items[i];
+                const uint32_t instanceId = occurrences[item.objectId]++;
+                for (size_t p = 0; p < plateRecords.size(); ++p) {
+                    bool listed = false;
+                    for (const PlateInstance& instance : plateRecords[p].instances) {
+                        if (instance.objectId == item.objectId && instance.instanceId == instanceId) {
+                            listed = true;
+                            break;
+                        }
+                    }
+                    if (listed) {
+                        itemPlate[i] = static_cast<int>(p);
+                        break;
+                    }
+                }
+            }
+        }
+
+        int selectedPlate = -1;
+        std::vector<size_t> selectedItems;
+        if (!plateRecords.empty() && requestedPlate >= 0 && requestedPlate < static_cast<int>(plateRecords.size())) {
+            for (size_t i = 0; i < root->items.size(); ++i) {
+                if (itemPlate[i] == requestedPlate) selectedItems.push_back(i);
+            }
+            if (!selectedItems.empty()) selectedPlate = requestedPlate;
+        }
 
         // Roots to draw: build items; if none (fallback), every root object that is not a component of another.
         struct Root {
             ModelDoc* doc;
             uint32_t objectId;
             Transform transform;
+            int itemIndex = -1;   // index into root->items; -1 for the fallback roots
         };
         std::vector<Root> roots;
-        for (const BuildItem& item : root->items) {
+        auto addItem = [&](const BuildItem& item, int itemIndex) {
             ModelDoc* doc = root;
             if (!item.path.empty()) {
                 doc = GetDoc(item.path);
                 if (!m_error.empty()) return false;
-                if (!doc) continue;
+                if (!doc) return true;
             }
-            roots.push_back(Root{doc, item.objectId, item.transform});
-        }
-        if (root->items.empty()) {
+            roots.push_back(Root{doc, item.objectId, item.transform, itemIndex});
+            return true;
+        };
+        auto addWholeModel = [&]() {
+            if (!root->items.empty()) {
+                for (size_t i = 0; i < root->items.size(); ++i) {
+                    if (!addItem(root->items[i], static_cast<int>(i))) return false;
+                }
+                return true;
+            }
             std::unordered_set<uint32_t> referenced;
             for (const auto& entry : root->objects) {
                 for (const Component& comp : entry.second.comps) {
@@ -422,8 +674,19 @@ public:
                 }
             }
             for (uint32_t id : root->objectOrder) {
-                if (referenced.count(id) == 0) roots.push_back(Root{root, id, Transform{}});
+                if (referenced.count(id) == 0) roots.push_back(Root{root, id, Transform{}, -1});
             }
+            return true;
+        };
+
+        if (selectedPlate >= 0) {
+            for (size_t index : selectedItems) {
+                if (!addItem(root->items[index], static_cast<int>(index))) return false;
+            }
+            if (roots.empty()) selectedPlate = -1;
+        }
+        if (selectedPlate < 0) {
+            if (!addWholeModel()) return false;
         }
 
         // Counting pass (same tree and limits as Emit): if the output budget is exceeded, reject without
@@ -434,11 +697,42 @@ public:
         }
         m_raw.reserve(static_cast<size_t>(total) * 9);
 
+        // Per-plate geometry bounds (mm), used for the per-plate fit check in whole-model mode.
+        struct PlateBounds {
+            double mn[3] = {DBL_MAX, DBL_MAX, DBL_MAX};
+            double mx[3] = {-DBL_MAX, -DBL_MAX, -DBL_MAX};
+            bool any = false;
+        };
+        std::vector<PlateBounds> plateBounds(outPlates.size());
         uint32_t emittedItems = 0;
         for (const Root& r : roots) {
             const size_t before = m_raw.size();
             if (!Emit(*r.doc, r.objectId, r.transform, 0)) return false;
-            if (m_raw.size() > before) ++emittedItems;
+            if (m_raw.size() > before) {
+                ++emittedItems;
+                const int plate = r.itemIndex >= 0 && r.itemIndex < static_cast<int>(itemPlate.size())
+                                      ? itemPlate[static_cast<size_t>(r.itemIndex)]
+                                      : -1;
+                if (plate >= 0 && plate < static_cast<int>(plateBounds.size())) {
+                    PlateBounds& bounds = plateBounds[static_cast<size_t>(plate)];
+                    for (size_t i = before; i + 2 < m_raw.size(); i += 3) {
+                        const double x = m_raw[i + 0], y = m_raw[i + 1], z = m_raw[i + 2];
+                        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) continue;
+                        bounds.any = true;
+                        bounds.mn[0] = std::min(bounds.mn[0], x);
+                        bounds.mn[1] = std::min(bounds.mn[1], y);
+                        bounds.mn[2] = std::min(bounds.mn[2], z);
+                        bounds.mx[0] = std::max(bounds.mx[0], x);
+                        bounds.mx[1] = std::max(bounds.mx[1], y);
+                        bounds.mx[2] = std::max(bounds.mx[2], z);
+                    }
+                }
+            }
+        }
+        for (size_t p = 0; p < outPlates.size() && p < plateBounds.size(); ++p) {
+            if (!plateBounds[p].any) continue;
+            outPlates[p].hasSize = true;
+            for (int k = 0; k < 3; ++k) outPlates[p].size[k] = plateBounds[p].mx[k] - plateBounds[p].mn[k];
         }
 
         if (m_raw.empty()) {
@@ -446,6 +740,7 @@ public:
             return false;
         }
         objectCount = emittedItems;
+        loadedPlate = selectedPlate;
         return true;
     }
 
@@ -544,6 +839,101 @@ private:
         if (!ParseDoc(part->second.Get(), doc)) return nullptr;
         auto inserted = m_docs.emplace(normalizedName, std::move(doc));
         return &inserted.first->second;
+    }
+
+    // Reads the slicer-specific Metadata/model_settings.config. This file is optional and not part of 3MF Core:
+    // missing/malformed/oversized metadata must never fail the model preview. Only <plate> elements are used:
+    //   <plate><metadata key="plater_id|plater_name"/> <model_instance>
+    //     <metadata key="object_id|instance_id|identify_id"/> ...
+    void ReadPlateRecords(std::vector<PlateRecord>& records) {
+        std::vector<uint8_t> xml;
+        if (!ReadZipEntry(m_zipData, m_zipSize, L"/metadata/model_settings.config", xml) || xml.empty()) return;
+        ComPtr<IStream> stream;
+        stream.Attach(SHCreateMemStream(xml.data(), static_cast<UINT>(xml.size())));
+        if (!stream) return;
+        ComPtr<IXmlReader> reader;
+        if (FAILED(CreateXmlReader(IID_PPV_ARGS(&reader), nullptr))) return;
+        reader->SetProperty(XmlReaderProperty_DtdProcessing, DtdProcessing_Prohibit);
+        reader->SetProperty(XmlReaderProperty_MaxElementDepth, 64);
+        ComPtr<ISequentialStream> limited;
+        limited.Attach(new LimitedStream(stream, m_budget));
+        if (FAILED(reader->SetInput(limited.Get()))) return;
+
+        constexpr size_t kMaxPlates = 512;
+        constexpr size_t kMaxInstancesPerPlate = 100000;
+        PlateRecord current;
+        bool inPlate = false;
+        bool inInstance = false;
+        uint32_t currentObject = 0;
+        uint32_t currentInstance = 0;
+        bool hasObject = false;
+        for (;;) {
+            XmlNodeType type = XmlNodeType_None;
+            const HRESULT hr = reader->Read(&type);
+            if (hr == S_FALSE) break;
+            if (hr != S_OK) return;   // optional metadata: ignore parse errors / budget exhaustion
+            const wchar_t* name = nullptr;
+            if (FAILED(reader->GetLocalName(&name, nullptr)) || !name) continue;
+            if (type == XmlNodeType_EndElement) {
+                if (std::wcscmp(name, L"model_instance") == 0) {
+                    if (inPlate && inInstance && hasObject && current.instances.size() < kMaxInstancesPerPlate)
+                        current.instances.push_back(PlateInstance{currentObject, currentInstance});
+                    inInstance = false;
+                } else if (std::wcscmp(name, L"plate") == 0) {
+                    if (inPlate) records.push_back(std::move(current));
+                    inPlate = false;
+                    inInstance = false;
+                }
+                continue;
+            }
+            if (type != XmlNodeType_Element) continue;
+            const bool empty = reader->IsEmptyElement() != FALSE;
+            if (std::wcscmp(name, L"plate") == 0) {
+                if (records.size() >= kMaxPlates) break;
+                inPlate = true;
+                inInstance = false;
+                current = PlateRecord{};
+                current.id = static_cast<int>(records.size()) + 1;
+                if (empty) {
+                    records.push_back(std::move(current));
+                    inPlate = false;
+                }
+            } else if (std::wcscmp(name, L"model_instance") == 0) {
+                if (!inPlate) continue;
+                inInstance = !empty;
+                currentObject = 0;
+                currentInstance = 0;
+                hasObject = false;
+            } else if (std::wcscmp(name, L"metadata") == 0) {
+                if (!inPlate) continue;
+                std::wstring key;
+                std::wstring value;
+                ForEachAttribute(reader.Get(), [&](const wchar_t* attr, const wchar_t* raw, UINT length) {
+                    if (std::wcscmp(attr, L"key") == 0)
+                        key.assign(raw, length);
+                    else if (std::wcscmp(attr, L"value") == 0)
+                        value.assign(raw, length);
+                });
+                if (inInstance) {
+                    uint32_t parsed = 0;
+                    if (key == L"object_id") {
+                        if (ParseUint32(value.c_str(), value.size(), parsed)) {
+                            currentObject = parsed;
+                            hasObject = true;
+                        }
+                    } else if (key == L"instance_id") {
+                        if (ParseUint32(value.c_str(), value.size(), parsed)) currentInstance = parsed;
+                    }
+                } else {
+                    if (key == L"plater_id") {
+                        uint32_t id = 0;
+                        if (ParseUint32(value.c_str(), value.size(), id)) current.id = static_cast<int>(id);
+                    } else if (key == L"plater_name") {
+                        current.name = std::move(value);
+                    }
+                }
+            }
+        }
     }
 
     bool ParseDoc(IOpcPart* part, ModelDoc& doc) {
@@ -842,6 +1232,8 @@ private:
     std::vector<std::wstring> m_partOrder;
     std::map<std::wstring, ModelDoc> m_docs;
     std::unordered_set<std::wstring> m_missing;
+    const uint8_t* m_zipData = nullptr;
+    size_t m_zipSize = 0;
     double m_rootScale = 1.0;
     uint64_t m_totalVertices = 0;
     uint64_t m_totalTriangles = 0;
@@ -877,9 +1269,12 @@ private:
 }  // namespace
 
 bool Parse3mfTriangles(const uint8_t* data, size_t size, std::vector<float>& raw, uint32_t& objectCount,
-                       std::wstring& error, const LoadDeadline& deadline) {
+                       std::vector<ModelPlate>& plates, int requestedPlate, int& loadedPlate, std::wstring& error,
+                       const LoadDeadline& deadline) {
     raw.clear();
     objectCount = 0;
+    plates.clear();
+    loadedPlate = -1;
     error.clear();
     if (!data || size < 22) {  // the smallest zip (end-of-directory record only) is 22 bytes
         error = L"Dosya boş veya çok küçük";
@@ -894,11 +1289,13 @@ bool Parse3mfTriangles(const uint8_t* data, size_t size, std::vector<float>& raw
     {
         ComScope com;  // constructed BEFORE the ComPtrs, destroyed AFTER
         ThreeMfReader reader(raw, error, deadline);
-        ok = reader.Read(data, size, objectCount);
+        ok = reader.Read(data, size, objectCount, plates, requestedPlate, loadedPlate);
     }
     if (!ok) {
         std::vector<float>().swap(raw);
         objectCount = 0;
+        plates.clear();
+        loadedPlate = -1;
         if (error.empty()) error = L"3MF paketi açılamadı (0x80004005)";
     }
     return ok;

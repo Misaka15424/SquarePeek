@@ -1,5 +1,6 @@
 #include "i18n.h"
 
+#include <atomic>
 #include <cwchar>
 #include <string_view>
 #include <unordered_map>
@@ -38,7 +39,6 @@ constexpr ZhEntry kZhHans[] = {
     {L"Could not open: file path unknown", L"无法打开：未知文件路径"},
     {L"Custom", L"自定义"},
     {L"Custom build volume", L"自定义成型体积"},
-    {L"DOES NOT FIT", L"放不下"},
     {L"Double-click", L"双击"},
     {L"Edge lines", L"边缘线"},
     {L"Enter a value from 10 to 5000 mm", L"请输入 10 到 5000 之间的数值（mm）"},
@@ -49,6 +49,7 @@ constexpr ZhEntry kZhHans[] = {
     {L"H: help", L"H：帮助"},
     {L"Iso", L"等轴测"},
     {L"Info text", L"信息文字"},
+    {L"Language", L"语言"},
     {L"Left", L"左"},
     {L"Left drag", L"左键拖动"},
     {L"Loading…", L"正在加载…"},
@@ -58,6 +59,12 @@ constexpr ZhEntry kZhHans[] = {
     {L"Open-with bar", L"打开方式栏"},
     {L"Opening: ", L"正在打开："},
     {L"Overhangs", L"悬垂面"},
+    {L"Next", L"下一盘"},
+    {L"Plate preview", L"分盘预览"},
+    {L"Plates", L"分盘"},
+    {L"On", L"开"},
+    {L"Off", L"关"},
+    {L"Prev", L"上一盘"},
     {L"Printer", L"打印机"},
     {L"Printer build volume", L"打印机成型体积"},
     {L"Printer: ", L"打印机："},
@@ -67,6 +74,7 @@ constexpr ZhEntry kZhHans[] = {
     {L"Settings", L"设置"},
     {L"Select printer", L"选择打印机"},
     {L"Shortcuts", L"快捷键"},
+    {L"System", L"跟随系统"},
     {L"This file can't be previewed", L"无法预览此文件"},
     {L"Top", L"顶"},
     {L"Type mm, Enter to apply", L"输入毫米数，按 Enter 应用"},
@@ -84,7 +92,6 @@ constexpr ZhEntry kZhHans[] = {
     {L"default", L"默认"},
     {L"default program", L"默认程序"},
     {L"edge lines", L"边缘线"},
-    {L"fits", L"能放下"},
     {L"front", L"前"},
     {L"front / back", L"前 / 后"},
     {L"grid (measuring plate)", L"网格（测量底板）"},
@@ -121,16 +128,30 @@ const std::unordered_map<std::wstring_view, const wchar_t*>& ZhHansTable() {
     return table;
 }
 
-UiLanguage DetectLanguage() {
+constexpr wchar_t kLanguageSettingsKey[] = L"Software\\AppDataLow\\Software\\STLPreview\\Settings";
+
+bool ReadEnvironmentLanguage(UiLanguage& language) {
     wchar_t value[32] = {};
     const DWORD length = GetEnvironmentVariableW(L"STLPREVIEW_LANG", value, ARRAYSIZE(value));
     if (length > 0 && length < ARRAYSIZE(value)) {
-        if (_wcsicmp(value, L"tr") == 0) return UiLanguage::Turkish;
-        if (_wcsicmp(value, L"en") == 0) return UiLanguage::English;
+        if (_wcsicmp(value, L"tr") == 0) {
+            language = UiLanguage::Turkish;
+            return true;
+        }
+        if (_wcsicmp(value, L"en") == 0) {
+            language = UiLanguage::English;
+            return true;
+        }
         if (_wcsicmp(value, L"zh") == 0 || _wcsicmp(value, L"zh-cn") == 0 ||
-            _wcsicmp(value, L"zh-hans") == 0 || _wcsicmp(value, L"zh-sg") == 0)
-            return UiLanguage::SimplifiedChinese;
+            _wcsicmp(value, L"zh-hans") == 0 || _wcsicmp(value, L"zh-sg") == 0) {
+            language = UiLanguage::SimplifiedChinese;
+            return true;
+        }
     }
+    return false;
+}
+
+UiLanguage DetectWindowsLanguage() {
     const WORD language = GetUserDefaultUILanguage();
     if (PRIMARYLANGID(language) == LANG_TURKISH) return UiLanguage::Turkish;
     if (PRIMARYLANGID(language) == LANG_CHINESE) {
@@ -141,11 +162,98 @@ UiLanguage DetectLanguage() {
     return UiLanguage::English;
 }
 
+int ReadLanguagePreference() {
+    DWORD data = 0;
+    DWORD size = sizeof(data);
+    const LSTATUS status = RegGetValueW(HKEY_CURRENT_USER, kLanguageSettingsKey, kSettingUiLanguage,
+                                        RRF_RT_REG_DWORD, nullptr, &data, &size);
+    if (status != ERROR_SUCCESS || size != sizeof(data) || data > 3) return 0;
+    return static_cast<int>(data);
+}
+
+bool WriteLanguagePreference(int value) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kLanguageSettingsKey, 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE,
+                        nullptr, &key, nullptr) != ERROR_SUCCESS ||
+        !key)
+        return false;
+    const DWORD data = static_cast<DWORD>(value);
+    const bool ok = RegSetValueExW(key, kSettingUiLanguage, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&data),
+                                   sizeof(data)) == ERROR_SUCCESS;
+    RegCloseKey(key);
+    return ok;
+}
+
+UiLanguage ResolveLanguage(int preference) {
+    switch (static_cast<UiLanguagePreference>(preference)) {
+        case UiLanguagePreference::English: return UiLanguage::English;
+        case UiLanguagePreference::Turkish: return UiLanguage::Turkish;
+        case UiLanguagePreference::SimplifiedChinese: return UiLanguage::SimplifiedChinese;
+        case UiLanguagePreference::System: break;
+    }
+    return DetectWindowsLanguage();
+}
+
+struct LanguageState {
+    std::atomic<int> language{static_cast<int>(UiLanguage::English)};
+    std::atomic<int> preference{0};
+    std::atomic<uint64_t> generation{1};
+    bool environmentOverride = false;
+};
+
+LanguageState& Language() {
+    static LanguageState* state = [] {
+        auto* result = new LanguageState();   // leaked on purpose (still needed during static destruction)
+        UiLanguage environment = UiLanguage::English;
+        result->environmentOverride = ReadEnvironmentLanguage(environment);
+        result->preference.store(ReadLanguagePreference());
+        result->language.store(result->environmentOverride
+                                   ? static_cast<int>(environment)
+                                   : static_cast<int>(ResolveLanguage(result->preference.load())));
+        return result;
+    }();
+    return *state;
+}
+
+void ApplyLanguagePreference(int preference) {
+    LanguageState& state = Language();
+    if (state.environmentOverride) return;
+    const UiLanguage next = ResolveLanguage(preference);
+    if (next == static_cast<UiLanguage>(state.language.load())) return;
+    state.language.store(static_cast<int>(next));
+    state.generation.fetch_add(1, std::memory_order_relaxed);
+}
+
 }  // namespace
 
 UiLanguage CurrentUiLanguage() {
-    static const UiLanguage language = DetectLanguage();
-    return language;
+    return static_cast<UiLanguage>(Language().language.load(std::memory_order_relaxed));
+}
+
+int UiLanguagePreferenceValue() {
+    return Language().preference.load(std::memory_order_relaxed);
+}
+
+void SyncUiLanguagePreference() {
+    LanguageState& state = Language();
+    const int preference = ReadLanguagePreference();
+    if (preference == state.preference.load(std::memory_order_relaxed)) return;
+    state.preference.store(preference, std::memory_order_relaxed);
+    ApplyLanguagePreference(preference);
+}
+
+bool SetUiLanguagePreference(UiLanguagePreference preference) {
+    const int value = static_cast<int>(preference);
+    if (value < 0 || value > 3) return false;
+    if (!WriteLanguagePreference(value)) return false;
+    LanguageState& state = Language();
+    state.preference.store(value, std::memory_order_relaxed);
+    ApplyLanguagePreference(value);
+    return true;
+}
+
+uint64_t UiLanguageGeneration() {
+    return Language().generation.load(std::memory_order_relaxed);
 }
 
 const wchar_t* UiLocaleName() {

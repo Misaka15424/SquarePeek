@@ -3,9 +3,10 @@
 // i18n.h — UI language selection and text lookup.
 //
 // Supported languages: English (en), Turkish (tr) and Simplified Chinese (zh-Hans).
-// The language is chosen once per process:
+// The language is chosen in this order:
 //   1. STLPREVIEW_LANG=tr|en|zh (also zh-cn, zh-hans) always wins (tests / shortcuts).
-//   2. Otherwise the Windows display language decides: Turkish -> tr, Simplified Chinese -> zh,
+//   2. The manual setting "UiLanguage" in the preview settings registry key (0 = follow Windows).
+//   3. Otherwise the Windows display language decides: Turkish -> tr, Simplified Chinese -> zh,
 //      everything else falls back to English.
 //
 // Adding another language only needs a new enum value, a locale name, detection and a dictionary
@@ -15,6 +16,7 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <string>
 
 enum class UiLanguage {
@@ -23,7 +25,26 @@ enum class UiLanguage {
     SimplifiedChinese,
 };
 
+// Manual UI language choice; 0 follows the Windows display language.
+enum class UiLanguagePreference : int {
+    System = 0,
+    English = 1,
+    Turkish = 2,
+    SimplifiedChinese = 3,
+};
+
+inline constexpr wchar_t kSettingUiLanguage[] = L"UiLanguage";
+
 UiLanguage CurrentUiLanguage();
+
+// Value of the stored manual preference (0..3). SyncUiLanguagePreference() re-reads it from the registry.
+int UiLanguagePreferenceValue();
+// Re-reads the stored preference and switches the active language if it changed (STLPREVIEW_LANG still wins).
+void SyncUiLanguagePreference();
+// Saves the preference and switches the language immediately. false if the setting could not be saved.
+bool SetUiLanguagePreference(UiLanguagePreference preference);
+// Increases whenever the active language changes; used to invalidate cached text formats.
+uint64_t UiLanguageGeneration();
 
 // BCP 47 name for DirectWrite (also selects the CJK fallback font).
 const wchar_t* UiLocaleName();

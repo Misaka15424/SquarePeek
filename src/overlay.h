@@ -66,6 +66,10 @@ enum class OverlayHitKind : int {
     PrinterPreset,  // row in the printer list; index = preset index or kCustomPrinterIndex
     PrinterBack,    // "Back"; index = 0: to settings, 1: from a vendor's models back to the vendor list
     CustomField,    // X/Y/Z value in the custom printer section; index = 0..2
+    PlatePrev,      // previous-plate button in the plate navigation bar; index = 0
+    PlateNext,      // next-plate button in the plate navigation bar; index = 0
+    PlatePreviewToggle, // plate preview button left of the settings gear; index = 0
+    LanguageOption, // manual UI language button in the settings panel; index = UiLanguagePreference (0..3)
 };
 
 // On/off rows in the settings panel (keys: G B P O E W R I A).
@@ -101,9 +105,13 @@ struct OverlayInfo {
     std::wstring fileName;        // "kapak_v3.stl" (may be empty: opened from a stream)
     std::wstring trianglesLine;   // "12,345 triangles" | "12,345,678 triangles (4,000,000 shown)"
     std::wstring warningLine;     // "Open edges: 12 (mesh not closed)" ; empty if none (drawn in the warning colour)
-    std::wstring plateLine;       // "<printer> (X × Y × Z mm): fits" | "...: DOES NOT FIT"
-                                  // ("fits" only when P is on, "DOES NOT FIT" is always shown)
-    bool plateFits = true;        // sets the plateLine colour (warning colour if it does not fit)
+    std::wstring plateLine;       // printer build volume, e.g. "256 × 256 × 256 mm" (colour carries the verdict)
+                                  // shown green when P is on and it fits, red when it does not fit
+    bool plateFits = true;        // true: green plateLine; false: warning (red) colour
+    // 3MF print plates from Metadata/model_settings.config (filled by the preview window).
+    int plateCount = 0;           // 0 = no plate metadata: plate preview is not offered
+    int plateIndex = 0;           // 0-based currently selected plate
+    std::wstring plateName;       // name of the current plate (may be empty)
 
     // --- frame info (filled by FillOverlayInfoFromFrame) ---
     float gridStepMm = 0.0f;      // FrameInfo::drawnStepMm; 0 -> grid line not drawn

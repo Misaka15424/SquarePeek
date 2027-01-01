@@ -36,18 +36,40 @@ static std::wstring PrinterButtonText(const PreviewSettings& settings) {
     return std::wstring(L10n(L"Yazıcı: ", L"Printer: ")) + PrinterSelectionLabel(printer);
 }
 
+static std::wstring PlateCounterText(int index, int count, const std::wstring& name) {
+    std::wstring text;
+    if (UiChinese())
+        text = L"第 " + std::to_wstring(index + 1) + L" / " + std::to_wstring(count) + L" 盘";
+    else if (UiTurkish())
+        text = L"Tabla " + std::to_wstring(index + 1) + L" / " + std::to_wstring(count);
+    else
+        text = L"Plate " + std::to_wstring(index + 1) + L" / " + std::to_wstring(count);
+    if (!name.empty()) text += L" · " + name;
+    return text;
+}
+
 void FillPrinterInfo(OverlayInfo& info, const Mesh& mesh, const PreviewSettings& settings) {
     const PrinterVolume printer = ResolvePrinterVolume(settings.printerPreset, settings.customPrinterMm);
     constexpr double kTolerance = 0.05;
-    info.plateFits = mesh.size[0] <= static_cast<double>(printer.x) + kTolerance &&
-                     mesh.size[1] <= static_cast<double>(printer.y) + kTolerance &&
-                     mesh.size[2] <= static_cast<double>(printer.z) + kTolerance;
-    const std::wstring label = PrinterSelectionLabel(printer);
-    const std::wstring verdict = info.plateFits ? L10n(L"sığıyor", L"fits") : L10n(L"SIĞMIYOR", L"DOES NOT FIT");
-    if (UiChinese())
-        info.plateLine = label + L"：" + verdict;
-    else
-        info.plateLine = label + L": " + verdict;
+    auto fits = [&](double x, double y, double z) {
+        return x <= static_cast<double>(printer.x) + kTolerance &&
+               y <= static_cast<double>(printer.y) + kTolerance && z <= static_cast<double>(printer.z) + kTolerance;
+    };
+    info.plateFits = fits(mesh.size[0], mesh.size[1], mesh.size[2]);
+    if (mesh.plateIndex < 0 && mesh.plates.size() > 1) {
+        // Whole-model load of a multi-plate 3MF: the plates are laid out across several beds, so compare EACH
+        // plate's own geometry with the printer instead of the bounding box of the combined layout.
+        bool checkedAny = false;
+        bool allFit = true;
+        for (const ModelPlate& plate : mesh.plates) {
+            if (!plate.hasSize) continue;
+            checkedAny = true;
+            if (!fits(plate.size[0], plate.size[1], plate.size[2])) allFit = false;
+        }
+        if (checkedAny) info.plateFits = allFit;
+    }
+    // Only the printer / build volume text; its green (fits) or red (does not fit) colour is the status.
+    info.plateLine = PrinterSelectionLabel(printer);
 }
 
 void FillOverlayInfoFromMesh(OverlayInfo& info, const Mesh& mesh, const std::wstring& fileName,
@@ -202,6 +224,7 @@ struct SharedText {
     long users = 0;                  // number of initialized Overlays; the D2D device is released when it reaches 0
     // Text formats: (size*64, weight) -> format.
     std::map<std::pair<int, int>, ComPtr<IDWriteTextFormat>> formats;
+    uint64_t formatsLanguageGeneration = 0;   // invalidate cached formats when the UI language changes
     std::map<int, ComPtr<IDWriteTextFormat>> iconFormats;   // size*64 -> format
     int iconFontState = -1;   // -1: not checked, 0: missing, 1: present
     std::wstring iconFamily;
@@ -284,6 +307,12 @@ struct Overlay::Impl {
 
     IDWriteTextFormat* Format(float size, DWRITE_FONT_WEIGHT weight) {
         if (!dwrite) return nullptr;
+        SharedText& shared = Shared();
+        const uint64_t generation = UiLanguageGeneration();
+        if (shared.formatsLanguageGeneration != generation) {
+            shared.formats.clear();
+            shared.formatsLanguageGeneration = generation;
+        }
         size = std::max(size, 4.0f);
         const std::pair<int, int> key{static_cast<int>(std::lround(size * 64.0f)), static_cast<int>(weight)};
         const auto found = formats.find(key);
@@ -416,10 +445,18 @@ struct Overlay::Impl {
         const float size = std::round(30.0f * S);
         return D2D1_RECT_F{W - margin - size, margin, W - margin, margin + size};
     }
+    static D2D1_RECT_F PlateButtonRect(float S, float W) {
+        const D2D1_RECT_F gear = GearRect(S, W);
+        const float gap = std::round(6.0f * S);
+        const float width = std::round(56.0f * S);
+        return D2D1_RECT_F{gear.left - gap - width, gear.top, gear.left - gap, gear.bottom};
+    }
 
     void DrawGearGlyph(const D2D1_RECT_F& rect, float S, const D2D1_COLOR_F& color, bool forceDrawn);
     void DrawGear(const OverlayInfo& info, const Palette& palette, float S, float W, float H,
                   const D2D1_RECT_F& rect, std::vector<OverlayHitRect>* hits);
+    void DrawPlateButton(const OverlayInfo& info, const Palette& palette, float S, float W, float H,
+                         const D2D1_RECT_F& rect, std::vector<OverlayHitRect>* hits);
     D2D1_RECT_F DrawSettings(const OverlayInfo& info, const Palette& palette, float S, float W, float H,
                              const D2D1_RECT_F& gearRect, std::vector<OverlayHitRect>* hits);
     D2D1_RECT_F DrawPrinterList(const OverlayInfo& info, const Palette& palette, float S, float W, float H,
@@ -434,6 +471,8 @@ struct Overlay::Impl {
                          const D2D1_RECT_F* panelRect);
     bool DrawOpenWithBar(const OverlayInfo& info, const Palette& palette, float S, float W, float H,
                          const D2D1_RECT_F* panelRect, D2D1_RECT_F& barRect, std::vector<OverlayHitRect>* hits);
+    bool DrawPlateNav(const OverlayInfo& info, const Palette& palette, float S, float W, float H,
+                      const D2D1_RECT_F* barRect, D2D1_RECT_F& navRect, std::vector<OverlayHitRect>* hits);
     void DrawToast(const OverlayInfo& info, const Palette& palette, float S, float W, float bottom);
 };
 
@@ -464,10 +503,16 @@ void Overlay::Impl::DrawContent(const OverlayInfo& info, float W, float H, std::
         const bool compact = H < 190.0f * S || W < 260.0f * S;
         // The gear is always at the top right; the info panel extends up to its left.
         const D2D1_RECT_F gearRect = GearRect(S, W);
+        const bool hasPlateButton = info.plateCount > 0;
+        const D2D1_RECT_F plateRect = hasPlateButton ? PlateButtonRect(S, W) : D2D1_RECT_F{};
+        const D2D1_RECT_F topRight = hasPlateButton
+                                         ? D2D1_RECT_F{plateRect.left, gearRect.top, gearRect.right, gearRect.bottom}
+                                         : gearRect;
+        const float infoRight = (hasPlateButton ? plateRect.left : gearRect.left) - 6.0f * S;
         D2D1_RECT_F panelRect{};
         bool hasPanel = false;
         if (info.settings.showInfo) {
-            panelRect = DrawInfoPanel(info, palette, S, W, gearRect.left - 6.0f * S, compact);
+            panelRect = DrawInfoPanel(info, palette, S, W, infoRight, compact);
             hasPanel = panelRect.right > panelRect.left;
         }
         D2D1_RECT_F barRect{};
@@ -475,7 +520,10 @@ void Overlay::Impl::DrawContent(const OverlayInfo& info, float W, float H, std::
                             DrawOpenWithBar(info, palette, S, W, H, hasPanel ? &panelRect : nullptr, barRect, hits);
         if (info.settings.showInfo && info.settings.showBBox)
             DrawLabels(info, palette, S, W, H, hasPanel ? &panelRect : nullptr, hasBar ? &barRect : nullptr,
-                       &gearRect);
+                       &topRight);
+        D2D1_RECT_F navRect{};
+        const bool hasNav = DrawPlateNav(info, palette, S, W, H, hasBar ? &barRect : nullptr, navRect, hits);
+        if (hasNav) toastBottom = navRect.top - 8.0f * S;
         // Buttons under the top panel are not clickable (hit testing already goes back to front; this is so the list
         // contains only what is really visible).
         auto dropCovered = [&](const D2D1_RECT_F& cover) {
@@ -490,11 +538,13 @@ void Overlay::Impl::DrawContent(const OverlayInfo& info, float W, float H, std::
         if (info.showHelp) dropCovered(DrawHelp(info, palette, S, W, H, hasPanel ? &panelRect : nullptr));
         if (info.showSettings) {
             // DrawSettings clears the ones below before adding its own hit rectangles.
-            DrawSettings(info, palette, S, W, H, gearRect, hits);
+            DrawSettings(info, palette, S, W, H, topRight, hits);
         }
+        if (hasPlateButton) DrawPlateButton(info, palette, S, W, H, plateRect, hits);
         dropCovered(gearRect);
         DrawGear(info, palette, S, W, H, gearRect, hits);
         if (hasBar) toastBottom = barRect.top - 8.0f * S;
+        if (hasNav) toastBottom = std::min(toastBottom, navRect.top - 8.0f * S);
     }
     DrawToast(info, palette, S, W, toastBottom);
 }
@@ -572,6 +622,60 @@ void Overlay::Impl::DrawGear(const OverlayInfo& info, const Palette& palette, fl
             const float hintW = std::ceil(hintBox.width + 20.0f * S);
             const float hintH = std::ceil(hintBox.height + 8.0f * S);
             const float left = std::max(0.0f, std::round(rect.right - hintW));
+            const float top = std::round(rect.bottom + 5.0f * S);
+            if (top + hintH <= H) {
+                const D2D1_RECT_F hintRect{left, top, left + hintW, top + hintH};
+                Fill(hintRect, hintH * 0.5f, WithAlpha(palette.panel, 1.2f));
+                Stroke(hintRect, hintH * 0.5f, palette.border, stroke);
+                Text(hintBox, left + 10.0f * S, top + 4.0f * S, palette.text);
+            }
+        }
+    }
+}
+
+void Overlay::Impl::DrawPlateButton(const OverlayInfo& info, const Palette& palette, float S, float W, float H,
+                                    const D2D1_RECT_F& rect, std::vector<OverlayHitRect>* hits) {
+    const bool hovered = info.hover.kind == OverlayHitKind::PlatePreviewToggle;
+    const bool pressed = hovered && info.pressed.kind == OverlayHitKind::PlatePreviewToggle;
+    const bool on = info.settings.platePreview;
+    const D2D1_COLOR_F accent = palette.bbox;
+    const float radius = 6.0f * S;
+    const float stroke = std::max(1.0f, S);
+    Fill(rect, radius, palette.panel);
+    if (on) Fill(rect, radius, WithAlpha(accent, 0.16f));
+    if (pressed) {
+        Fill(rect, radius, WithAlpha(accent, 0.34f));
+    } else if (hovered) {
+        Fill(rect, radius, WithAlpha(accent, 0.22f));
+    }
+    Stroke(rect, radius, (hovered || on) ? WithAlpha(accent, 0.6f) : palette.border, stroke);
+
+    IDWriteTextFormat* format = Format(12.5f * S, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    TextBox box;
+    if (format &&
+        MakeText(L10n(L"Tabla", L"Plates"), format, std::max(rect.right - rect.left - 8.0f * S, 1.0f), box)) {
+        Text(box, std::round((rect.left + rect.right - box.width) * 0.5f),
+             std::round((rect.top + rect.bottom - box.height) * 0.5f), palette.text);
+    }
+    if (hits) {
+        hits->push_back(
+            OverlayHitRect{rect.left, rect.top, rect.right, rect.bottom, 0, OverlayHitKind::PlatePreviewToggle});
+    }
+
+    // Tooltip: below the button, right-aligned (when the settings panel is closed; when open, it is there).
+    if (hovered && !info.showSettings) {
+        IDWriteTextFormat* body = Format(12.5f * S, DWRITE_FONT_WEIGHT_NORMAL);
+        TextBox hintBox;
+        std::wstring hint = L10n(L"Tabla önizlemesi", L"Plate preview");
+        hint += L": ";
+        hint += on ? L10n(L"Açık", L"On") : L10n(L"Kapalı", L"Off");
+        if (body && MakeText(hint, body, std::max(W - 40.0f * S, 1.0f), hintBox)) {
+            const float hintW = std::ceil(hintBox.width + 20.0f * S);
+            const float hintH = std::ceil(hintBox.height + 8.0f * S);
+            // Prefer aligning with the gear's right edge so this tooltip and the gear's tooltip share a column;
+            // clamp so it stays on screen when the button is near the right edge in a narrow window.
+            const float left = std::clamp(std::round(GearRect(S, W).right - hintW), 0.0f,
+                                          std::max(W - hintW, 0.0f));
             const float top = std::round(rect.bottom + 5.0f * S);
             if (top + hintH <= H) {
                 const D2D1_RECT_F hintRect{left, top, left + hintW, top + hintH};
@@ -834,6 +938,11 @@ D2D1_RECT_F Overlay::Impl::DrawSettings(const OverlayInfo& info, const Palette& 
         L10n(L"Sağ", L"Right"), L10n(L"Üst", L"Top"),  L10n(L"Alt", L"Bottom"),
     };
     constexpr int kViews = 7;
+    constexpr int kLanguages = 4;
+    const int currentLanguage = std::clamp(s.uiLanguage, 0, kLanguages - 1);
+    const wchar_t* const languageNames[kLanguages] = {
+        L10n(L"Sistem", L"System"), L"English", L"Türkçe", L"简体中文",
+    };
     const std::wstring customCaption = info.customEditField >= 0
                                            ? std::wstring(L10n(L"mm girin, uygulamak için Enter",
                                                                L"Type mm, Enter to apply"))
@@ -853,9 +962,10 @@ D2D1_RECT_F Overlay::Impl::DrawSettings(const OverlayInfo& info, const Palette& 
         float padX = 0, padY = 0, titleGap = 0, rowH = 0, rowGap = 0, switchW = 0, switchH = 0, labelGap = 0;
         float keyGap = 0, sepGap = 0, sectionGap = 0, btnH = 0, btnGap = 0, keyW = 0, innerW = 0;
         int cols = 1, viewRows = 1;
-        TextBox title, section, copy, copyKey, printerLabel, printerChevron, customCaption;
+        TextBox title, section, copy, copyKey, printerLabel, printerChevron, customCaption, languageSection;
         TextBox labels[kMaxToggles], keys[kMaxToggles];
         TextBox views[kViews];
+        TextBox languages[kLanguages];
         TextBox customFields[3];
         float width = 0, height = 0;
         bool ok = false, custom = false;
@@ -887,6 +997,12 @@ D2D1_RECT_F Overlay::Impl::DrawSettings(const OverlayInfo& info, const Palette& 
         MakeText(L"C", smallFormat, kUnbounded, b.copyKey);
         MakeText(PrinterButtonText(s), regular, kUnbounded, b.printerLabel);
         MakeText(L"›", regular, kUnbounded, b.printerChevron);
+        MakeText(L10n(L"Dil", L"Language"), smallFormat, kUnbounded, b.languageSection);
+        float languageTextW = 0.0f;
+        for (int i = 0; i < kLanguages; ++i) {
+            MakeText(languageNames[i], smallFormat, kUnbounded, b.languages[i]);
+            languageTextW = std::max(languageTextW, b.languages[i].width);
+        }
         float labelW = 0.0f;
         float textH = 0.0f;
         for (size_t i = 0; i < toggleCount; ++i) {
@@ -909,6 +1025,7 @@ D2D1_RECT_F Overlay::Impl::DrawSettings(const OverlayInfo& info, const Palette& 
         const float rowsW = b.switchW + b.labelGap + labelW + b.keyGap + b.keyW;
         const float copyW = b.copy.width + 2.0f * (b.copyKey.width + 18.0f * k);
         const float viewsMinW = 4.0f * minBtnW + 3.0f * b.btnGap;
+        const float languageMinW = 4.0f * std::ceil(languageTextW + 14.0f * k) + 3.0f * b.btnGap;
         const float printerRowW = b.printerLabel.width + b.printerChevron.width + 34.0f * k;
         float customRowW = 0.0f;
         if (b.custom) {
@@ -922,7 +1039,8 @@ D2D1_RECT_F Overlay::Impl::DrawSettings(const OverlayInfo& info, const Palette& 
             customRowW = 3.0f * minFieldW + 2.0f * b.btnGap;
             customRowW = std::max(customRowW, b.customCaption.width);
         }
-        b.innerW = std::ceil(std::max({b.title.width, rowsW, copyW, viewsMinW, b.section.width, printerRowW, customRowW}));
+        b.innerW = std::ceil(std::max({b.title.width, rowsW, copyW, viewsMinW, languageMinW, b.section.width,
+                                       b.languageSection.width, printerRowW, customRowW}));
         b.cols = std::clamp(static_cast<int>(std::floor((b.innerW + b.btnGap) / (minBtnW + b.btnGap))), 1, kViews);
         b.viewRows = (kViews + b.cols - 1) / b.cols;
         const float rows = static_cast<float>(toggleCount);
@@ -933,7 +1051,8 @@ D2D1_RECT_F Overlay::Impl::DrawSettings(const OverlayInfo& info, const Palette& 
         b.height = b.padY + b.title.height + b.titleGap + b.btnH + customExtra + b.sepGap +
                    std::max(1.0f, S) + b.sepGap + rows * b.rowH + (rows - 1.0f) * b.rowGap + b.sepGap +
                    std::max(1.0f, S) + b.sepGap + b.section.height + b.sectionGap + viewRows * b.btnH +
-                   (viewRows - 1.0f) * b.btnGap + 2.0f * b.btnGap + b.btnH + b.padY;
+                   (viewRows - 1.0f) * b.btnGap + 2.0f * b.btnGap + b.btnH + b.sepGap +
+                   std::max(1.0f, S) + b.sepGap + b.languageSection.height + b.sectionGap + b.btnH + b.padY;
         b.width = std::ceil(b.width);
         b.height = std::ceil(b.height);
         b.ok = true;
@@ -1131,6 +1250,30 @@ D2D1_RECT_F Overlay::Impl::DrawSettings(const OverlayInfo& info, const Palette& 
          std::round((copy.top + copy.bottom - built.copy.height) * 0.5f), palette.text);
     Text(built.copyKey, std::round(copy.right - 9.0f * k - built.copyKey.width),
          std::round((copy.top + copy.bottom - built.copyKey.height) * 0.5f), palette.dim);
+    y += built.btnH;
+
+    // Separator + manual UI language selection.
+    y += built.sepGap;
+    brush->SetColor(palette.border);
+    dc->FillRectangle(D2D1::RectF(innerL, std::round(y), innerR, std::round(y) + lineH), brush.Get());
+    y += lineH + built.sepGap;
+    Text(built.languageSection, innerL, std::round(y), palette.dim);
+    y += built.languageSection.height + built.sectionGap;
+    const float languageW = (built.innerW - static_cast<float>(kLanguages - 1) * built.btnGap) /
+                            static_cast<float>(kLanguages);
+    for (int i = 0; i < kLanguages; ++i) {
+        const float x0 = innerL + static_cast<float>(i) * (languageW + built.btnGap);
+        const D2D1_RECT_F button{std::round(x0), std::round(y), std::round(x0 + languageW),
+                                 std::round(y + built.btnH)};
+        drawButton(button, OverlayHitKind::LanguageOption, i);
+        if (i == currentLanguage) {
+            Fill(button, 5.0f * k, WithAlpha(accent, 0.16f));
+            Stroke(button, 5.0f * k, accent, std::max(1.0f, 1.4f * k));
+        }
+        const TextBox& text = built.languages[i];
+        Text(text, std::round((button.left + button.right - text.width) * 0.5f),
+             std::round((button.top + button.bottom - text.height) * 0.5f), palette.text);
+    }
     return rect;
 }
 
@@ -1364,19 +1507,13 @@ D2D1_RECT_F Overlay::Impl::DrawInfoPanel(const OverlayInfo& info, const Palette&
     if (compact) {
         add(info.fileName, nameFormat, palette.text);
         add(info.warningLine, body, palette.warning);
-        // The plate warning is shown even with P off (short text in a narrow pane).
-        if (!info.plateFits) {
-            const PrinterVolume printer =
-                ResolvePrinterVolume(info.settings.printerPreset, info.settings.customPrinterMm);
-            const std::wstring warning = PrinterSelectionLabel(printer) + (UiChinese() ? L"：" : L": ") +
-                                         L10n(L"SIĞMIYOR", L"DOES NOT FIT");
-            add(warning, body, palette.warning);
-        }
+        // Red build-volume text is the "does not fit" indicator; shown even with P off.
+        if (!info.plateFits) add(info.plateLine, body, palette.warning);
     } else {
         add(info.fileName, nameFormat, palette.text);
         add(info.trianglesLine, body, palette.text);
         add(info.warningLine, body, palette.warning);
-        // "fits" only with P on; the "DOES NOT FIT" warning always.
+        // Green build-volume text with P on, red when it does not fit (the colour is the verdict).
         if (info.settings.showPlate || !info.plateFits)
             add(info.plateLine, body, info.plateFits ? palette.ok : palette.warning);
         if (info.settings.showGrid && info.gridStepMm > 0.0f)
@@ -1548,6 +1685,88 @@ D2D1_RECT_F Overlay::Impl::DrawHelp(const OverlayInfo& info, const Palette& pale
         y += built.rowH + built.rowGap;
     }
     return rect;
+}
+
+bool Overlay::Impl::DrawPlateNav(const OverlayInfo& info, const Palette& palette, float S, float W, float H,
+                                 const D2D1_RECT_F* barRect, D2D1_RECT_F& navRect,
+                                 std::vector<OverlayHitRect>* hits) {
+    // A single plate has nothing to switch between: no previous/next bar (the top button still shows the plate).
+    if (!info.settings.platePreview || info.plateCount <= 1) return false;
+    const int plateIndex = std::clamp(info.plateIndex, 0, info.plateCount - 1);
+    IDWriteTextFormat* body = Format(12.5f * S, DWRITE_FONT_WEIGHT_NORMAL);
+    IDWriteTextFormat* bold = Format(12.5f * S, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    if (!body || !bold) return false;
+    constexpr float kUnbounded = 100000.0f;
+
+    const std::wstring counterText = PlateCounterText(plateIndex, info.plateCount, info.plateName);
+    TextBox prevBox, nextBox, counterBox;
+    if (!MakeText(L10n(L"Önceki", L"Prev"), body, kUnbounded, prevBox)) return false;
+    if (!MakeText(L10n(L"Sonraki", L"Next"), body, kUnbounded, nextBox)) return false;
+
+    const float margin = 10.0f * S;
+    const float gap = 4.0f * S;
+    const float padX = 8.0f * S;
+    const float padY = 4.0f * S;
+    const float btnPadX = 10.0f * S;
+    const float btnH = std::ceil(std::max({22.0f * S, prevBox.height + 8.0f * S, nextBox.height + 8.0f * S}));
+    const float prevW = std::ceil(prevBox.width + 2.0f * btnPadX);
+    const float nextW = std::ceil(nextBox.width + 2.0f * btnPadX);
+    const float maxCounterW = std::clamp(W - 2.0f * margin - 2.0f * padX - prevW - nextW - 2.0f * gap,
+                                         20.0f * S, 260.0f * S);
+    if (!MakeText(counterText, bold, maxCounterW, counterBox)) return false;
+
+    const float contentW = prevW + gap + counterBox.width + gap + nextW;
+    const float containerW = std::ceil(contentW + 2.0f * padX);
+    const float containerH = std::ceil(btnH + 2.0f * padY);
+    if (containerW > W - 2.0f * margin) return false;
+    const float bottom = barRect ? barRect->top - 8.0f * S : H - margin;
+    const float top = std::floor(bottom - containerH);
+    if (top < margin) return false;
+    const float left = std::floor((W - containerW) * 0.5f);
+    navRect = D2D1_RECT_F{left, top, left + containerW, top + containerH};
+
+    const float radius = 6.0f * S;
+    const float stroke = std::max(1.0f, S);
+    D2D1_COLOR_F fill = palette.panel;
+    fill.a = 1.0f;
+    Fill(navRect, radius, fill);
+    Stroke(navRect, radius, palette.border, stroke);
+    if (hits) hits->push_back(OverlayHitRect{navRect.left, navRect.top, navRect.right, navRect.bottom, 0, OverlayHitKind::Panel});
+
+    const D2D1_COLOR_F accent = palette.bbox;
+    const bool prevEnabled = plateIndex > 0;
+    const bool nextEnabled = plateIndex + 1 < info.plateCount;
+    auto drawButton = [&](const D2D1_RECT_F& rect, const TextBox& label, OverlayHitKind kind, bool enabled) {
+        const bool hovered = enabled && info.hover.kind == kind && info.hover.index == 0;
+        const bool pressed = hovered && info.pressed.kind == kind && info.pressed.index == 0;
+        const float pillR = 5.0f * S;
+        Fill(rect, pillR, WithAlpha(palette.text, 0.06f));
+        if (pressed) {
+            Fill(rect, pillR, WithAlpha(accent, 0.34f));
+        } else if (hovered) {
+            Fill(rect, pillR, WithAlpha(accent, 0.22f));
+        }
+        Stroke(rect, pillR, enabled ? (hovered ? WithAlpha(accent, 0.6f) : palette.border) : WithAlpha(palette.border, 0.5f),
+               stroke);
+        Text(label, std::round((rect.left + rect.right - label.width) * 0.5f),
+             std::round((rect.top + rect.bottom - label.height) * 0.5f),
+             enabled ? palette.text : WithAlpha(palette.dim, 0.6f));
+        if (enabled && hits)
+            hits->push_back(OverlayHitRect{rect.left, rect.top, rect.right, rect.bottom, 0, kind});
+    };
+
+    float x = left + padX;
+    const float buttonTop = top + padY;
+    const D2D1_RECT_F prevRect{std::round(x), std::round(buttonTop), std::round(x + prevW),
+                               std::round(buttonTop + btnH)};
+    drawButton(prevRect, prevBox, OverlayHitKind::PlatePrev, prevEnabled);
+    x += prevW + gap;
+    Text(counterBox, std::round(x), std::round(top + (containerH - counterBox.height) * 0.5f), palette.text);
+    x += counterBox.width + gap;
+    const D2D1_RECT_F nextRect{std::round(x), std::round(buttonTop), std::round(x + nextW),
+                               std::round(buttonTop + btnH)};
+    drawButton(nextRect, nextBox, OverlayHitKind::PlateNext, nextEnabled);
+    return true;
 }
 
 // bottom: bottom edge of the toast (above the bar while the bar is visible).

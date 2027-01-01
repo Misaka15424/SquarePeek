@@ -537,9 +537,10 @@ bool Renderer::EnsureTargets(UINT width, UINT height, UINT samples) {
     return false;
 }
 
-Renderer::FitFrame Renderer::ComputeFit(const DirectX::XMMATRIX& view, float aspect, bool includePlate,
-                                        float plateSizeX, float plateSizeY, bool includeBBox) const {
+Renderer::FitFrame Renderer::ComputeFit(const DirectX::XMMATRIX& view, float aspect, const RenderOptions& options) const {
     FitFrame frame;
+    const bool includePlate = options.showPlate;
+    const bool includeBBox = options.showBBox;
     if (m_fitPoints.empty() && !includePlate && !includeBBox) {
         frame.halfBase = m_radius;
         return frame;
@@ -562,13 +563,23 @@ Renderer::FitFrame Renderer::ComputeFit(const DirectX::XMMATRIX& view, float asp
     }
     for (const DirectX::XMFLOAT3& source : m_fitPoints) add(source.x, source.y, source.z);
     if (includePlate) {
-        // With the build plate on, fit its 4 corners too (z = 0 plane).
-        const float hx = std::max(plateSizeX, 1.0f) * 0.5f;
-        const float hy = std::max(plateSizeY, 1.0f) * 0.5f;
-        add(-hx, -hy, 0.0f);
-        add(+hx, -hy, 0.0f);
-        add(+hx, +hy, 0.0f);
-        add(-hx, +hy, 0.0f);
+        if (!options.plateOutlines.empty()) {
+            // Multi-plate whole-model view: include every plate outline.
+            for (const PlateOutline& outline : options.plateOutlines) {
+                add(outline.minX, outline.minY, 0.0f);
+                add(outline.maxX, outline.minY, 0.0f);
+                add(outline.maxX, outline.maxY, 0.0f);
+                add(outline.minX, outline.maxY, 0.0f);
+            }
+        } else {
+            // With the build plate on, fit its 4 corners too (z = 0 plane).
+            const float hx = std::max(options.plateSizeX, 1.0f) * 0.5f;
+            const float hy = std::max(options.plateSizeY, 1.0f) * 0.5f;
+            add(-hx, -hy, 0.0f);
+            add(+hx, -hy, 0.0f);
+            add(+hx, +hy, 0.0f);
+            add(-hx, +hy, 0.0f);
+        }
     }
 
     frame.centerX = (minX + maxX) * 0.5f;
@@ -634,6 +645,27 @@ Renderer::LineRanges Renderer::BuildLines(const RenderOptions& options, bool dar
     frame.drawnStepMm = 0.0f;
     frame.fineGridDrawn = false;
 
+    // Grid line indices k whose coordinate origin + k·step lies inside [low, high] (inclusive, with a small
+    // tolerance so a plate border that sits exactly on a grid line still gets that line).
+    auto gridLineRange = [](float low, float high, float origin, float step, int& first, int& last) {
+        const float eps = 1.0e-4f;
+        first = static_cast<int>(std::ceil((low - origin) / step - eps));
+        last = static_cast<int>(std::floor((high - origin) / step + eps));
+    };
+    // Build-plate rectangles: explicit multi-plate outlines when present, otherwise the single printer plate
+    // centred under the model. With the build plate shown the grid fills these rectangles and nothing between
+    // them; with it hidden the free measuring grid around the model is drawn as before.
+    auto forEachPlateRect = [&](auto&& fn) {
+        if (!options.plateOutlines.empty()) {
+            for (const PlateOutline& outline : options.plateOutlines) fn(outline);
+        } else {
+            const float hx = std::max(options.plateSizeX, 1.0f) * 0.5f;
+            const float hy = std::max(options.plateSizeY, 1.0f) * 0.5f;
+            fn(PlateOutline{-hx, -hy, hx, hy});
+        }
+    };
+    const bool gridOnPlates = options.showPlate;
+
     bool drawNormal = false;
     bool drawStrong = false;
     if (options.showGrid) {
@@ -649,63 +681,153 @@ Renderer::LineRanges Renderer::BuildLines(const RenderOptions& options, bool dar
             frame.drawnStepMm = 0.0f;
         }
 
-        // Constant-x lines (run along Y).
-        for (int k = -grid.lowX; k <= grid.highX; ++k) {
-            const float x = grid.originX + static_cast<float>(k) * grid.stepMm;
-            const XMFLOAT3 p{x, grid.minY, zGrid};
-            const XMFLOAT3 q{x, grid.maxY, zGrid};
-            if (k == 0) {
-                AppendSegment(m_lineZero, p, q, zeroYColor, wZero);
-            } else if (k == -grid.lowX || k == grid.highX) {
-                AppendSegment(m_lineMain, p, q, borderColor, wBorder);
-            } else if (k % strongEvery == 0) {
-                if (drawStrong) AppendSegment(m_lineMain, p, q, strongColor, wStrong);
-            } else if (drawNormal) {
-                AppendSegment(m_lineNormal, p, q, normalColor, wNormal);
+        if (!gridOnPlates) {
+            // Free measuring grid around the model (build plate off).
+            // Constant-x lines (run along Y).
+            for (int k = -grid.lowX; k <= grid.highX; ++k) {
+                const float x = grid.originX + static_cast<float>(k) * grid.stepMm;
+                const XMFLOAT3 p{x, grid.minY, zGrid};
+                const XMFLOAT3 q{x, grid.maxY, zGrid};
+                if (k == 0) {
+                    AppendSegment(m_lineZero, p, q, zeroYColor, wZero);
+                } else if (k == -grid.lowX || k == grid.highX) {
+                    AppendSegment(m_lineMain, p, q, borderColor, wBorder);
+                } else if (k % strongEvery == 0) {
+                    if (drawStrong) AppendSegment(m_lineMain, p, q, strongColor, wStrong);
+                } else if (drawNormal) {
+                    AppendSegment(m_lineNormal, p, q, normalColor, wNormal);
+                }
             }
-        }
-        // Constant-y lines (run along X).
-        for (int k = -grid.lowY; k <= grid.highY; ++k) {
-            const float y = grid.originY + static_cast<float>(k) * grid.stepMm;
-            const XMFLOAT3 p{grid.minX, y, zGrid};
-            const XMFLOAT3 q{grid.maxX, y, zGrid};
-            if (k == 0) {
-                AppendSegment(m_lineZero, p, q, zeroXColor, wZero);
-            } else if (k == -grid.lowY || k == grid.highY) {
-                AppendSegment(m_lineMain, p, q, borderColor, wBorder);
-            } else if (k % strongEvery == 0) {
-                if (drawStrong) AppendSegment(m_lineMain, p, q, strongColor, wStrong);
-            } else if (drawNormal) {
-                AppendSegment(m_lineNormal, p, q, normalColor, wNormal);
+            // Constant-y lines (run along X).
+            for (int k = -grid.lowY; k <= grid.highY; ++k) {
+                const float y = grid.originY + static_cast<float>(k) * grid.stepMm;
+                const XMFLOAT3 p{grid.minX, y, zGrid};
+                const XMFLOAT3 q{grid.maxX, y, zGrid};
+                if (k == 0) {
+                    AppendSegment(m_lineZero, p, q, zeroXColor, wZero);
+                } else if (k == -grid.lowY || k == grid.highY) {
+                    AppendSegment(m_lineMain, p, q, borderColor, wBorder);
+                } else if (k % strongEvery == 0) {
+                    if (drawStrong) AppendSegment(m_lineMain, p, q, strongColor, wStrong);
+                } else if (drawNormal) {
+                    AppendSegment(m_lineNormal, p, q, normalColor, wNormal);
+                }
             }
+        } else {
+            // Build plate on: fill each plate rectangle with the measuring grid, clipped to its border. In a
+            // multi-plate whole-model view every plate gets its own grid and the gaps between plates stay empty.
+            forEachPlateRect([&](const PlateOutline& plate) {
+                if (!(plate.maxX > plate.minX) || !(plate.maxY > plate.minY)) return;
+                int first = 0, last = 0;
+                // Constant-x lines (run along Y) inside this plate.
+                gridLineRange(plate.minX, plate.maxX, grid.originX, grid.stepMm, first, last);
+                for (int k = first; k <= last; ++k) {
+                    const float x = grid.originX + static_cast<float>(k) * grid.stepMm;
+                    const XMFLOAT3 p{x, plate.minY, zGrid};
+                    const XMFLOAT3 q{x, plate.maxY, zGrid};
+                    if (k == 0) {
+                        AppendSegment(m_lineZero, p, q, zeroYColor, wZero);
+                    } else if (k % strongEvery == 0) {
+                        if (drawStrong) AppendSegment(m_lineMain, p, q, strongColor, wStrong);
+                    } else if (drawNormal) {
+                        AppendSegment(m_lineNormal, p, q, normalColor, wNormal);
+                    }
+                }
+                // Constant-y lines (run along X) inside this plate.
+                gridLineRange(plate.minY, plate.maxY, grid.originY, grid.stepMm, first, last);
+                for (int k = first; k <= last; ++k) {
+                    const float y = grid.originY + static_cast<float>(k) * grid.stepMm;
+                    const XMFLOAT3 p{plate.minX, y, zGrid};
+                    const XMFLOAT3 q{plate.maxX, y, zGrid};
+                    if (k == 0) {
+                        AppendSegment(m_lineZero, p, q, zeroXColor, wZero);
+                    } else if (k % strongEvery == 0) {
+                        if (drawStrong) AppendSegment(m_lineMain, p, q, strongColor, wStrong);
+                    } else if (drawNormal) {
+                        AppendSegment(m_lineNormal, p, q, normalColor, wNormal);
+                    }
+                }
+            });
         }
 
-        if (options.fineGrid && FineGridVisible(grid, pixelsPerMm, s)) {
-            for (int j = -grid.lowX * 10; j <= grid.highX * 10; ++j) {
-                if (j % 10 == 0) continue;
-                const float x = grid.originX + static_cast<float>(j) * grid.fineStepMm;
-                AppendSegment(m_lineFine, {x, grid.minY, zGrid}, {x, grid.maxY, zGrid}, fineColor, wFine);
+        bool drawFine = false;
+        if (!gridOnPlates) {
+            drawFine = options.fineGrid && FineGridVisible(grid, pixelsPerMm, s);
+        } else if (options.fineGrid && grid.fineStepMm * pixelsPerMm >= 6.0f * s) {
+            // Same limit as FineGridVisible, but counted over the plate rectangles the fine lines are drawn in.
+            long long linesX = 0, linesY = 0;
+            forEachPlateRect([&](const PlateOutline& plate) {
+                if (!(plate.maxX > plate.minX) || !(plate.maxY > plate.minY)) return;
+                int first = 0, last = 0;
+                gridLineRange(plate.minX, plate.maxX, grid.originX, grid.fineStepMm, first, last);
+                if (last >= first) linesX += static_cast<long long>(last) - first + 1;
+                gridLineRange(plate.minY, plate.maxY, grid.originY, grid.fineStepMm, first, last);
+                if (last >= first) linesY += static_cast<long long>(last) - first + 1;
+            });
+            drawFine = linesX <= 600 && linesY <= 600;
+        }
+        if (drawFine) {
+            if (!gridOnPlates) {
+                for (int j = -grid.lowX * 10; j <= grid.highX * 10; ++j) {
+                    if (j % 10 == 0) continue;
+                    const float x = grid.originX + static_cast<float>(j) * grid.fineStepMm;
+                    AppendSegment(m_lineFine, {x, grid.minY, zGrid}, {x, grid.maxY, zGrid}, fineColor, wFine);
+                }
+                for (int j = -grid.lowY * 10; j <= grid.highY * 10; ++j) {
+                    if (j % 10 == 0) continue;
+                    const float y = grid.originY + static_cast<float>(j) * grid.fineStepMm;
+                    AppendSegment(m_lineFine, {grid.minX, y, zGrid}, {grid.maxX, y, zGrid}, fineColor, wFine);
+                }
+                frame.fineGridDrawn = true;
+            } else {
+                bool appended = false;
+                forEachPlateRect([&](const PlateOutline& plate) {
+                    if (!(plate.maxX > plate.minX) || !(plate.maxY > plate.minY)) return;
+                    int first = 0, last = 0;
+                    gridLineRange(plate.minX, plate.maxX, grid.originX, grid.fineStepMm, first, last);
+                    for (int j = first; j <= last; ++j) {
+                        if (j % 10 == 0) continue;
+                        const float x = grid.originX + static_cast<float>(j) * grid.fineStepMm;
+                        AppendSegment(m_lineFine, {x, plate.minY, zGrid}, {x, plate.maxY, zGrid}, fineColor, wFine);
+                        appended = true;
+                    }
+                    gridLineRange(plate.minY, plate.maxY, grid.originY, grid.fineStepMm, first, last);
+                    for (int j = first; j <= last; ++j) {
+                        if (j % 10 == 0) continue;
+                        const float y = grid.originY + static_cast<float>(j) * grid.fineStepMm;
+                        AppendSegment(m_lineFine, {plate.minX, y, zGrid}, {plate.maxX, y, zGrid}, fineColor, wFine);
+                        appended = true;
+                    }
+                });
+                frame.fineGridDrawn = appended;
             }
-            for (int j = -grid.lowY * 10; j <= grid.highY * 10; ++j) {
-                if (j % 10 == 0) continue;
-                const float y = grid.originY + static_cast<float>(j) * grid.fineStepMm;
-                AppendSegment(m_lineFine, {grid.minX, y, zGrid}, {grid.maxX, y, zGrid}, fineColor, wFine);
-            }
-            frame.fineGridDrawn = true;
         }
     }
 
     if (options.showPlate) {
-        const float hx = std::max(options.plateSizeX, 1.0f) * 0.5f;
-        const float hy = std::max(options.plateSizeY, 1.0f) * 0.5f;
-        const XMFLOAT3 c0{-hx, -hy, zGrid};
-        const XMFLOAT3 c1{+hx, -hy, zGrid};
-        const XMFLOAT3 c2{+hx, +hy, zGrid};
-        const XMFLOAT3 c3{-hx, +hy, zGrid};
-        AppendSegment(m_linePlate, c0, c1, plateColor, wPlate);
-        AppendSegment(m_linePlate, c1, c2, plateColor, wPlate);
-        AppendSegment(m_linePlate, c2, c3, plateColor, wPlate);
-        AppendSegment(m_linePlate, c3, c0, plateColor, wPlate);
+        if (!options.plateOutlines.empty()) {
+            for (const PlateOutline& outline : options.plateOutlines) {
+                const XMFLOAT3 c0{outline.minX, outline.minY, zGrid};
+                const XMFLOAT3 c1{outline.maxX, outline.minY, zGrid};
+                const XMFLOAT3 c2{outline.maxX, outline.maxY, zGrid};
+                const XMFLOAT3 c3{outline.minX, outline.maxY, zGrid};
+                AppendSegment(m_linePlate, c0, c1, plateColor, wPlate);
+                AppendSegment(m_linePlate, c1, c2, plateColor, wPlate);
+                AppendSegment(m_linePlate, c2, c3, plateColor, wPlate);
+                AppendSegment(m_linePlate, c3, c0, plateColor, wPlate);
+            }
+        } else {
+            const float hx = std::max(options.plateSizeX, 1.0f) * 0.5f;
+            const float hy = std::max(options.plateSizeY, 1.0f) * 0.5f;
+            const XMFLOAT3 c0{-hx, -hy, zGrid};
+            const XMFLOAT3 c1{+hx, -hy, zGrid};
+            const XMFLOAT3 c2{+hx, +hy, zGrid};
+            const XMFLOAT3 c3{-hx, +hy, zGrid};
+            AppendSegment(m_linePlate, c0, c1, plateColor, wPlate);
+            AppendSegment(m_linePlate, c1, c2, plateColor, wPlate);
+            AppendSegment(m_linePlate, c2, c3, plateColor, wPlate);
+            AppendSegment(m_linePlate, c3, c0, plateColor, wPlate);
+        }
     }
 
     if (options.showBBox) {
@@ -936,13 +1058,23 @@ bool Renderer::Render(UINT width, UINT height, const CameraState& camera, const 
                 sceneRadius = std::max(sceneRadius, Distance3(x, y, 0.0f, target.x, target.y, target.z));
     }
     if (options.showPlate) {
-        const float hx = std::max(options.plateSizeX, 1.0f) * 0.5f;
-        const float hy = std::max(options.plateSizeY, 1.0f) * 0.5f;
-        const float xs[2] = {-hx, hx};
-        const float ys[2] = {-hy, hy};
-        for (float x : xs)
-            for (float y : ys)
-                sceneRadius = std::max(sceneRadius, Distance3(x, y, 0.0f, target.x, target.y, target.z));
+        if (!options.plateOutlines.empty()) {
+            for (const PlateOutline& outline : options.plateOutlines) {
+                const float xs[2] = {outline.minX, outline.maxX};
+                const float ys[2] = {outline.minY, outline.maxY};
+                for (float x : xs)
+                    for (float y : ys)
+                        sceneRadius = std::max(sceneRadius, Distance3(x, y, 0.0f, target.x, target.y, target.z));
+            }
+        } else {
+            const float hx = std::max(options.plateSizeX, 1.0f) * 0.5f;
+            const float hy = std::max(options.plateSizeY, 1.0f) * 0.5f;
+            const float xs[2] = {-hx, hx};
+            const float ys[2] = {-hy, hy};
+            for (float x : xs)
+                for (float y : ys)
+                    sceneRadius = std::max(sceneRadius, Distance3(x, y, 0.0f, target.x, target.y, target.z));
+        }
     }
     if (!std::isfinite(sceneRadius)) sceneRadius = 1.0f;
     sceneRadius = std::max(sceneRadius, 1e-3f) * 1.05f;
@@ -972,20 +1104,28 @@ bool Renderer::Render(UINT width, UINT height, const CameraState& camera, const 
             for (const XMFLOAT3& p : m_fitPoints) grow(p.x, p.y, p.z);
         }
         if (options.showPlate) {
-            const float hx = std::max(options.plateSizeX, 1.0f) * 0.5f;
-            const float hy = std::max(options.plateSizeY, 1.0f) * 0.5f;
-            grow(-hx, -hy, 0.0f);
-            grow(+hx, -hy, 0.0f);
-            grow(+hx, +hy, 0.0f);
-            grow(-hx, +hy, 0.0f);
+            if (!options.plateOutlines.empty()) {
+                for (const PlateOutline& outline : options.plateOutlines) {
+                    grow(outline.minX, outline.minY, 0.0f);
+                    grow(outline.maxX, outline.minY, 0.0f);
+                    grow(outline.maxX, outline.maxY, 0.0f);
+                    grow(outline.minX, outline.maxY, 0.0f);
+                }
+            } else {
+                const float hx = std::max(options.plateSizeX, 1.0f) * 0.5f;
+                const float hy = std::max(options.plateSizeY, 1.0f) * 0.5f;
+                grow(-hx, -hy, 0.0f);
+                grow(+hx, -hy, 0.0f);
+                grow(+hx, +hy, 0.0f);
+                grow(-hx, +hy, 0.0f);
+            }
         }
         if (!(fitRadius > 1e-6f) || !std::isfinite(fitRadius)) fitRadius = std::max(m_radius, 1e-3f);
         fitTarget.centerX = 0.0f;
         fitTarget.centerY = 0.0f;
         fitTarget.halfBase = fitRadius * std::max(1.0f, 1.0f / std::max(aspect, 0.01f)) * 1.04f;
     } else {
-        fitTarget = ComputeFit(view, aspect, options.showPlate, options.plateSizeX, options.plateSizeY,
-                               options.showBBox);
+        fitTarget = ComputeFit(view, aspect, options);
     }
     if (!m_fitValid) {
         m_fit = fitTarget;

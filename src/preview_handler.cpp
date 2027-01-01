@@ -123,6 +123,7 @@ enum class KeyAction {
     Edges,
     AutoRotate,
     Info,
+    PlatePreview,
     Help,
     CloseHelp,
     CloseSettings,
@@ -250,6 +251,7 @@ struct LoadJob {
     std::wstring path;          // if non-empty, the file is read from here
     IStream* marshaledStream = nullptr;   // if no path: CoMarshalInterThreadInterfaceInStream packet
     std::wstring formatHint;    // file name (format hint); may be empty
+    int plateIndex = -1;        // 3MF: -1 whole model, otherwise selected plate index
 
     std::mutex mutex;
     bool done = false;
@@ -305,7 +307,7 @@ void RunLoadJob(const std::shared_ptr<LoadJob>& job) {
             if (read) {
                 const wchar_t* hint = job->formatHint.empty() ? nullptr : job->formatHint.c_str();
                 ok = LoadModel(bytes.data(), bytes.size(), hint, kPreviewTriangleBudget, mesh, error,
-                               kModelLoadDefault, kPreviewLoadBudgetMs);
+                               kModelLoadDefault, kPreviewLoadBudgetMs, job->plateIndex);
             }
         }
     } catch (...) {
@@ -353,7 +355,7 @@ private:
     void OnNcDestroy();
 
     // --- loading ---
-    void BeginLoad();
+    void BeginLoad(bool forceReload = false);
     void CancelLoad();
     void OnLoadDone();
     // Hands the loaded model to the renderer (UI thread). Deferred if there is no device.
@@ -379,6 +381,8 @@ private:
     void ShowToast(std::wstring text);
     void EndMouseCapture();
     void ReloadSettings();
+    void SetPlatePreview(bool enabled);
+    void StepPlate(int delta);
 
     // --- "Open with" bar ---
     // Lists programs (and their icons) once per file; does nothing if there is no file path.
@@ -432,6 +436,7 @@ private:
     PreviewSettings m_settings;
     Mesh m_mesh;
     CameraState m_camera;
+    int m_plateIndex = 0;   // selected 3MF print plate (0-based); used when settings.platePreview is on
 
     std::wstring m_path;
     std::wstring m_fileName;
@@ -647,6 +652,7 @@ void PreviewWindow::SetSource(std::wstring path, ComPtr<IStream> stream, const s
     }
     m_mesh = Mesh{};
     m_meshReady = false;
+    m_plateIndex = 0;
     m_sceneReady = false;
     m_cameraInitialized = false;
     m_loadState = LoadState::Idle;
@@ -677,8 +683,8 @@ void PreviewWindow::CancelLoad() {
     if (m_loadState == LoadState::Loading) m_loadState = LoadState::Idle;
 }
 
-void PreviewWindow::BeginLoad() {
-    if (m_meshReady) {
+void PreviewWindow::BeginLoad(bool forceReload) {
+    if (m_meshReady && !forceReload) {
         // Stream source: the CPU copy is still there (device loss); not re-read.
         m_loadState = LoadState::Ready;
         UploadScene();
@@ -687,17 +693,29 @@ void PreviewWindow::BeginLoad() {
     CancelLoad();
     m_loadError.clear();
     if (!m_hwnd) return;
-    if (m_path.empty() && !m_stream) {
+    const bool hasPath = !m_path.empty() || (forceReload && !m_openPath.empty());
+    if (!hasPath && !m_stream) {
         m_loadState = LoadState::Failed;
         m_loadError = L"Veri kaynağı belirtilmedi";
         m_dirty = true;
         return;
     }
+    if (forceReload) {
+        // Plate switch / plate-preview toggle: drop the old GPU scene and fit the new one from the default view.
+        m_sceneReady = false;
+        m_cameraInitialized = false;
+        if (m_rendererReady) {
+            std::lock_guard<std::recursive_mutex> lock(SharedGpuMutex());
+            m_renderer.ReleaseResources();
+        }
+    }
     auto job = std::make_shared<LoadJob>();
     job->generation = m_generation;
     job->notify = m_hwnd;
     job->path = m_path;
+    if (forceReload && job->path.empty() && !m_openPath.empty()) job->path = m_openPath;
     job->formatHint = m_fileName;
+    job->plateIndex = m_settings.platePreview ? m_plateIndex : -1;
     if (job->path.empty()) {
         // The stream was received on this (STA) thread: marshal it to the load thread.
         if (FAILED(CoMarshalInterThreadInterfaceInStream(IID_IStream, m_stream.Get(), &job->marshaledStream))) {
@@ -741,11 +759,19 @@ void PreviewWindow::OnLoadDone() {
     } else {
         m_mesh = std::move(job->mesh);
         m_meshReady = true;
+        if (!m_mesh.plates.empty()) {
+            if (m_mesh.plateIndex >= 0 && m_mesh.plateIndex < static_cast<int>(m_mesh.plates.size()))
+                m_plateIndex = m_mesh.plateIndex;
+            else if (m_plateIndex < 0 || m_plateIndex >= static_cast<int>(m_mesh.plates.size()))
+                m_plateIndex = 0;
+        } else {
+            m_plateIndex = 0;
+        }
         FillOverlayInfoFromMesh(m_info, m_mesh, m_fileName, m_settings);
         m_loadState = LoadState::Ready;
         // Stream source: release the stream right away (holding it blocks overwriting the file; CAD/slicer can't
         // re-export). It can't be re-read after device loss, so a decimated CPU copy is kept.
-        if (m_path.empty()) m_stream.Reset();
+        if (m_path.empty() && m_mesh.plates.empty()) m_stream.Reset();
         if (job->elapsedMs > 500) {
             _snwprintf_s(message, ARRAYSIZE(message), _TRUNCATE, L"Preview loaded: %llu ms, %llu triangles",
                          static_cast<unsigned long long>(job->elapsedMs),
@@ -1033,7 +1059,8 @@ void PreviewWindow::RenderFrame() {
     const UINT dpi = GetDpiForWindow(m_hwnd);
     // Overlay and line width are in render pixels: same physical size when the render is downscaled.
     const float dpiScale = (dpi ? static_cast<float>(dpi) / 96.0f : 1.0f) * m_renderScale;
-    const RenderOptions options = MakeRenderOptions(m_settings, dpiScale);
+    RenderOptions options = MakeRenderOptions(m_settings, dpiScale);
+    ApplyPlateOutlines(options, m_settings, m_mesh);
     const UINT samples = static_cast<double>(width) * height > kMsaaMaxPixels ? 1u : 4u;
     const bool showModel = m_loadState == LoadState::Ready && m_sceneReady;
 
@@ -1063,6 +1090,10 @@ void PreviewWindow::RenderFrame() {
             if (showModel) {
                 FillOverlayInfoFromFrame(m_info, m_renderer.LastFrame(), m_mesh);
                 m_info.settings = m_settings;
+                m_info.plateCount = static_cast<int>(m_mesh.plates.size());
+                m_info.plateIndex = std::clamp(m_plateIndex, 0, std::max(m_info.plateCount - 1, 0));
+                m_info.plateName = m_info.plateIndex < m_info.plateCount ? m_mesh.plates[m_info.plateIndex].name
+                                                                          : std::wstring();
                 m_info.canOpenWith = !m_openPath.empty();
                 m_info.showHelp = m_showHelp;
                 m_info.showSettings = m_showSettings;
@@ -1380,6 +1411,26 @@ void PreviewWindow::SelectPrinter(int presetIndex) {
     m_dirty = true;
 }
 
+void PreviewWindow::SetPlatePreview(bool enabled) {
+    if (m_settings.platePreview == enabled) return;
+    m_settings.platePreview = enabled;
+    SavePreviewSetting(kSettingPlatePreview, enabled);
+    m_dirty = true;
+    if (m_loadState != LoadState::Ready) return;
+    if (m_mesh.plates.empty()) return;   // no plate metadata: remember the preference, keep the whole model
+    if (enabled && (m_plateIndex < 0 || m_plateIndex >= static_cast<int>(m_mesh.plates.size()))) m_plateIndex = 0;
+    BeginLoad(true);
+}
+
+void PreviewWindow::StepPlate(int delta) {
+    if (!m_settings.platePreview || m_mesh.plates.empty()) return;
+    const int count = static_cast<int>(m_mesh.plates.size());
+    const int next = std::clamp(m_plateIndex + delta, 0, count - 1);
+    if (next == m_plateIndex) return;
+    m_plateIndex = next;
+    BeginLoad(true);
+}
+
 void PreviewWindow::ActivateTarget(OverlayTarget target) {
     switch (target.kind) {
         case OverlayHitKind::OpenWith:
@@ -1440,6 +1491,24 @@ void PreviewWindow::ActivateTarget(OverlayTarget target) {
         case OverlayHitKind::CustomField:
             StartCustomEdit(target.index);
             break;
+        case OverlayHitKind::PlatePrev:
+            StepPlate(-1);
+            break;
+        case OverlayHitKind::PlateNext:
+            StepPlate(1);
+            break;
+        case OverlayHitKind::PlatePreviewToggle:
+            ApplyKey(KeyAction::PlatePreview, ViewPreset::Isometric);
+            break;
+        case OverlayHitKind::LanguageOption: {
+            if (target.index < 0 || target.index > static_cast<int>(UiLanguagePreference::SimplifiedChinese)) return;
+            if (!SetUiLanguagePreference(static_cast<UiLanguagePreference>(target.index))) return;
+            m_settings.uiLanguage = target.index;
+            m_toast.clear();
+            if (m_loadState == LoadState::Ready)
+                FillOverlayInfoFromMesh(m_info, m_mesh, m_fileName, m_settings);
+            break;
+        }
         case OverlayHitKind::Panel:
         case OverlayHitKind::None:
             return;
@@ -1499,10 +1568,19 @@ void PreviewWindow::ReloadSettings() {
     // M9: another preview window (same or another process) may have changed settings.
     const PreviewSettings settings = LoadPreviewSettings();
     if (settings != m_settings) {
+        const bool platePreviewChanged = settings.platePreview != m_settings.platePreview;
+        const bool languageChanged = settings.uiLanguage != m_settings.uiLanguage;
         CancelCustomEdit();
         m_settings = settings;
-        if (m_loadState == LoadState::Ready) FillPrinterInfo(m_info, m_mesh, m_settings);
+        if (languageChanged) m_toast.clear();
+        if (m_loadState == LoadState::Ready) {
+            if (languageChanged)
+                FillOverlayInfoFromMesh(m_info, m_mesh, m_fileName, m_settings);
+            else
+                FillPrinterInfo(m_info, m_mesh, m_settings);
+        }
         m_dirty = true;
+        if (platePreviewChanged && m_loadState == LoadState::Ready && !m_mesh.plates.empty()) BeginLoad(true);
     }
 }
 
@@ -1665,6 +1743,12 @@ void PreviewWindow::ApplyKey(KeyAction action, ViewPreset preset) {
             toggle(m_settings.autoRotate, kSettingAutoRotate, L10n(L"Otomatik döndürme", L"Auto-rotate"));
             break;
         case KeyAction::Info: toggle(m_settings.showInfo, kSettingShowInfo, L10n(L"Bilgi", L"Info text")); break;
+        case KeyAction::PlatePreview: {
+            const bool enabled = !m_settings.platePreview;
+            SetPlatePreview(enabled);
+            ShowToast(std::wstring(L10n(L"Tabla önizlemesi", L"Plate preview")) + L": " + OnOff(enabled));
+            break;
+        }
         case KeyAction::Help:
             m_showHelp = !m_showHelp;
             if (m_showHelp) m_showSettings = false;   // the two panels are never open at once

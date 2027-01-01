@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include "com_util.h"
+#include "i18n.h"
 
 namespace {
 
@@ -37,6 +38,7 @@ bool WriteDword(HKEY key, const wchar_t* name, unsigned long value) {
 }  // namespace
 
 PreviewSettings LoadPreviewSettings() {
+    SyncUiLanguagePreference();
     PreviewSettings settings;
     ReadFlag(kSettingShowGrid, settings.showGrid);
     ReadFlag(kSettingShowBBox, settings.showBBox);
@@ -47,6 +49,8 @@ PreviewSettings LoadPreviewSettings() {
     ReadFlag(kSettingAutoRotate, settings.autoRotate);
     ReadFlag(kSettingShowInfo, settings.showInfo);
     ReadFlag(kSettingShowOpenWith, settings.showOpenWith);
+    ReadFlag(kSettingPlatePreview, settings.platePreview);
+    settings.uiLanguage = UiLanguagePreferenceValue();
     unsigned long preset = static_cast<unsigned long>(kDefaultPrinterPreset);
     ReadDword(kSettingPrinterPreset, preset);
     if (preset >= kPrinterSettingBase) {
@@ -97,6 +101,8 @@ void SavePreviewSettings(const PreviewSettings& settings) {
     ok &= WriteFlag(key, kSettingAutoRotate, settings.autoRotate);
     ok &= WriteFlag(key, kSettingShowInfo, settings.showInfo);
     ok &= WriteFlag(key, kSettingShowOpenWith, settings.showOpenWith);
+    ok &= WriteFlag(key, kSettingPlatePreview, settings.platePreview);
+    ok &= WriteDword(key, kSettingUiLanguage, static_cast<unsigned long>(settings.uiLanguage));
     ok &= WriteDword(key, kSettingPrinterPreset, kPrinterSettingBase + static_cast<unsigned long>(settings.printerPreset));
     ok &= WriteDword(key, kSettingCustomPrinterX, static_cast<unsigned long>(settings.customPrinterMm[0]));
     ok &= WriteDword(key, kSettingCustomPrinterY, static_cast<unsigned long>(settings.customPrinterMm[1]));

@@ -851,7 +851,7 @@ bool IsSupportedModelExtension(const wchar_t* fileNameOrExt) {
 }
 
 bool LoadModel(const void* data, size_t size, const wchar_t* fileNameOrExtHint, uint32_t maxTriangles, Mesh& out,
-               std::wstring& error, uint32_t flags, uint32_t loadBudgetMs) {
+               std::wstring& error, uint32_t flags, uint32_t loadBudgetMs, int plateIndex) {
     try {
         out = Mesh{};
         error.clear();
@@ -867,7 +867,10 @@ bool LoadModel(const void* data, size_t size, const wchar_t* fileNameOrExtHint, 
             }
             std::vector<float> raw;
             uint32_t objectCount = 0;
-            if (!Parse3mfTriangles(static_cast<const uint8_t*>(data), size, raw, objectCount, error, deadline)) {
+            std::vector<ModelPlate> plates;
+            int loadedPlate = -1;
+            if (!Parse3mfTriangles(static_cast<const uint8_t*>(data), size, raw, objectCount, plates, plateIndex,
+                                   loadedPlate, error, deadline)) {
                 out = Mesh{};
                 return false;
             }
@@ -876,6 +879,16 @@ bool LoadModel(const void* data, size_t size, const wchar_t* fileNameOrExtHint, 
                 return false;
             }
             out.objectCount = std::max<uint32_t>(objectCount, 1);
+            // Plate outlines are stored in original space by the 3MF reader; move them into the loaded scene.
+            for (ModelPlate& plate : plates) {
+                if (!plate.hasBed) continue;
+                plate.bed[0] -= out.sceneOffset[0];
+                plate.bed[1] -= out.sceneOffset[1];
+                plate.bed[2] -= out.sceneOffset[0];
+                plate.bed[3] -= out.sceneOffset[1];
+            }
+            out.plates = std::move(plates);
+            out.plateIndex = loadedPlate;
             return true;
         }
         default:

@@ -99,10 +99,7 @@ inline constexpr float kOpenWithIconDip = 16.0f;
 struct OverlayInfo {
     // --- model info (filled by FillOverlayInfoFromMesh) ---
     std::wstring fileName;        // "kapak_v3.stl" (may be empty: opened from a stream)
-    std::wstring sizeLine;        // "X 135.8 × Y 134.8 × Z 30.0 mm"
     std::wstring trianglesLine;   // "12,345 triangles" | "12,345,678 triangles (4,000,000 shown)"
-    std::wstring volumeLine;      // "Volume: 30.0 cm³ · print ≈ 22 g (15% infill)" ; if the mesh is open
-                                  // "Volume: ≈ ..." ; empty if unknown, or if open and without volume
     std::wstring warningLine;     // "Open edges: 12 (mesh not closed)" ; empty if none (drawn in the warning colour)
     std::wstring plateLine;       // "<printer> (X × Y × Z mm): fits" | "...: DOES NOT FIT"
                                   // ("fits" only when P is on, "DOES NOT FIT" is always shown)
@@ -142,8 +139,8 @@ struct OverlayInfo {
     std::wstring centerDetail;
 };
 
-// Fills the text fields from mesh statistics (fileName, sizeLine, trianglesLine, volumeLine,
-// warningLine, plateLine, plateFits). Does not touch other fields.
+// Fills the text fields from mesh statistics (fileName, trianglesLine, warningLine, plateLine, plateFits).
+// Does not touch other fields.
 void FillOverlayInfoFromMesh(OverlayInfo& info, const Mesh& mesh, const std::wstring& fileName,
                              const PreviewSettings& settings = PreviewSettings{});
 

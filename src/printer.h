@@ -2,9 +2,12 @@
 
 // printer.h — vendor / model build-volume presets and the custom printer option.
 //
-// The preset index is stored in the registry, so only APPEND new presets (never reorder or remove
-// existing ones) to keep users' saved choices stable. The first preset is the default and keeps the
-// behaviour existing users had before printer selection was introduced.
+// Preset indices are persisted with the kPrinterSettingBase encoding (see settings.cpp), and legacy
+// values from builds without that encoding are migrated. Never reorder or remove existing presets.
+// The first preset is the default and keeps the behaviour existing users had before printer selection.
+//
+// The UI shows build volumes only (not model names), grouped by vendor and deduplicated per vendor.
+// The model names below are provenance notes for the compiled figures; they are not displayed.
 //
 // Build volumes are the manufacturers' published X × Y × Z figures (mm). Sources include:
 //   Creality product/support pages (K1 Max, K1/K1C/K1 SE, K2 Plus, Ender-3 V3 SE/KE/Plus, Ender-5 S1)
@@ -17,7 +20,9 @@
 // Always double-check a value against the manufacturer when it matters; any printer not listed can be
 // entered through the Custom option.
 
+#include <algorithm>
 #include <cstddef>
+#include <string>
 
 struct PrinterVendor {
     const wchar_t* id;
@@ -57,9 +62,12 @@ inline constexpr PrinterPreset kPrinterPresets[] = {
     {0, L"creality-ender-3-v3-plus", L"Ender-3 V3 Plus", 300.0f, 300.0f, 330.0f},
     {0, L"creality-ender-5-s1", L"Ender-5 S1", 220.0f, 220.0f, 280.0f},
     // Bambu Lab
-    {1, L"bambu-lab-h2d", L"H2D", 350.0f, 320.0f, 325.0f},
-    {1, L"bambu-lab-256-256-256", L"X1 Carbon / P1S / P1P / A1", 256.0f, 256.0f, 256.0f},
+    {1, L"bambu-lab-h2d", L"H2D / H2D Pro", 350.0f, 320.0f, 325.0f},
+    {1, L"bambu-lab-256-256-256", L"A1 / P1P / P1S / P2S / X1 / X1 Carbon / X1E", 256.0f, 256.0f, 256.0f},
     {1, L"bambu-lab-a1-mini", L"A1 mini", 180.0f, 180.0f, 180.0f},
+    {1, L"bambu-lab-256-256-260", L"P3C / X2D", 256.0f, 256.0f, 260.0f},
+    {1, L"bambu-lab-330-320-325", L"A2L / H2C / H3C", 330.0f, 320.0f, 325.0f},
+    {1, L"bambu-lab-h2s", L"H2S", 340.0f, 320.0f, 340.0f},
     // Prusa
     {2, L"prusa-mk4", L"MK4 / MK4S", 250.0f, 210.0f, 220.0f},
     {2, L"prusa-core-one", L"CORE One", 250.0f, 220.0f, 270.0f},
@@ -87,6 +95,10 @@ inline constexpr PrinterPreset kPrinterPresets[] = {
 inline constexpr int kPrinterPresetCount = static_cast<int>(sizeof(kPrinterPresets) / sizeof(kPrinterPresets[0]));
 inline constexpr int kCustomPrinterIndex = kPrinterPresetCount;
 inline constexpr int kDefaultPrinterPreset = 0;   // Creality K1 Max: backwards-compatible default
+// Registry encoding for PrinterPreset: new builds write kPrinterSettingBase + index. Older builds wrote the bare
+// index (0..25 presets, 26 = custom); LoadPreviewSettings migrates those values.
+inline constexpr unsigned long kPrinterSettingBase = 1000;
+inline constexpr int kLegacyPrinterPresetCount = 26;
 inline constexpr int kMinCustomPrinterMm = 10;
 inline constexpr int kMaxCustomPrinterMm = 5000;
 inline constexpr int kDefaultCustomPrinterMm = 300;
@@ -98,21 +110,23 @@ inline int PrinterPresetCountForVendor(int vendor) {
     return count;
 }
 
-// Global preset index of the ordinal-th model of a vendor; -1 if out of range.
+// Global preset index of the ordinal-th model of a vendor, ordered largest build volume first for display;
+// -1 if out of range. Preset indices themselves are never reordered, so saved choices stay stable.
 inline int PrinterPresetIndexForVendor(int vendor, int ordinal) {
-    if (ordinal < 0) return -1;
-    int seen = 0;
+    int indices[kPrinterPresetCount] = {};
+    int count = 0;
     for (int i = 0; i < kPrinterPresetCount; ++i) {
-        if (kPrinterPresets[i].vendor != vendor) continue;
-        if (seen == ordinal) return i;
-        ++seen;
+        if (kPrinterPresets[i].vendor == vendor) indices[count++] = i;
     }
-    return -1;
-}
-
-// "Creality K1 Max", "Bambu Lab X1 Carbon" (vendor + model, not translated).
-inline const wchar_t* PrinterFullName(int preset) {
-    return (preset >= 0 && preset < kPrinterPresetCount) ? kPrinterPresets[preset].name : L"";
+    std::sort(indices, indices + count, [](int a, int b) {
+        const PrinterPreset& left = kPrinterPresets[a];
+        const PrinterPreset& right = kPrinterPresets[b];
+        if (left.sizeX != right.sizeX) return left.sizeX > right.sizeX;
+        if (left.sizeY != right.sizeY) return left.sizeY > right.sizeY;
+        if (left.sizeZ != right.sizeZ) return left.sizeZ > right.sizeZ;
+        return a < b;
+    });
+    return (ordinal >= 0 && ordinal < count) ? indices[ordinal] : -1;
 }
 
 struct PrinterVolume {
@@ -148,4 +162,10 @@ inline PrinterVolume ResolvePrinterVolume(int preset, const int customSizeMm[3])
     volume.y = static_cast<float>(customSizeMm ? ClampCustomPrinterMm(customSizeMm[1]) : kDefaultCustomPrinterMm);
     volume.z = static_cast<float>(customSizeMm ? ClampCustomPrinterMm(customSizeMm[2]) : kDefaultCustomPrinterMm);
     return volume;
+}
+
+// "300 × 300 × 300 mm" (build volume; whole millimetres, so no locale-dependent separators are needed).
+inline std::wstring PrinterDimensionsText(const PrinterVolume& printer) {
+    auto whole = [](float value) { return std::to_wstring(static_cast<int>(value >= 0.0f ? value + 0.5f : value - 0.5f)); };
+    return whole(printer.x) + L" × " + whole(printer.y) + L" × " + whole(printer.z) + L" mm";
 }

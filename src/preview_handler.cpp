@@ -1366,7 +1366,7 @@ void PreviewWindow::SelectPrinter(int presetIndex) {
     if (presetIndex < 0 || presetIndex > kCustomPrinterIndex) return;
     CancelCustomEdit();
     m_settings.printerPreset = presetIndex;
-    SavePreviewSettingDword(kSettingPrinterPreset, static_cast<unsigned long>(presetIndex));
+    SavePreviewSettingDword(kSettingPrinterPreset, kPrinterSettingBase + static_cast<unsigned long>(presetIndex));
     m_showPrinterList = false;
     m_printerVendor = -1;
     if (m_loadState == LoadState::Ready) FillPrinterInfo(m_info, m_mesh, m_settings);
@@ -1374,10 +1374,8 @@ void PreviewWindow::SelectPrinter(int presetIndex) {
         ShowToast(L10n(L"Bir değere tıklayın, mm cinsinden boyutu yazın ve Enter'a basın.",
                        L"Click a value, type the size in mm, then press Enter."));
     } else {
-        const PrinterPreset& preset = kPrinterPresets[presetIndex];
-        const std::wstring name =
-            std::wstring(kPrinterVendors[preset.vendor].name) + L" " + preset.name;
-        ShowToast(std::wstring(L10n(L"Yazıcı: ", L"Printer: ")) + name);
+        const PrinterVolume volume = ResolvePrinterVolume(presetIndex, m_settings.customPrinterMm);
+        ShowToast(std::wstring(L10n(L"Yazıcı: ", L"Printer: ")) + PrinterDimensionsText(volume));
     }
     m_dirty = true;
 }

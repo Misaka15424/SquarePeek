@@ -1,38 +1,42 @@
 # Built-in printer profiles
 
 All figures are the manufacturers' published build volumes (X × Y × Z, millimetres), compiled from public
-specification pages. Models from the same vendor with the same X/Y/Z volume share one menu entry.
-Nominal figures can differ from the usable volume in a slicer; use **Custom** for any other machine or volume.
+specification pages. The menu shows **only build volumes**: they are grouped by vendor and deduplicated
+within each vendor, so models with the same volume share one entry and model names are never listed.
+Nominal figures can differ from the usable volume in a slicer; use **Custom** for any other volume.
 
-| Vendor | Menu option (merged by build volume) | Build volume (mm) |
-|---|---|---:|
-| Creality | K1 Max | 300 × 300 × 300 |
-| Creality | K1 / K1C / K1 SE / Ender-3 V3 SE | 220 × 220 × 250 |
-| Creality | K2 Plus | 350 × 350 × 350 |
-| Creality | Ender-3 V3 KE | 220 × 220 × 240 |
-| Creality | Ender-3 V3 Plus | 300 × 300 × 330 |
-| Creality | Ender-5 S1 | 220 × 220 × 280 |
-| Bambu Lab | H2D | 350 × 320 × 325 |
-| Bambu Lab | X1 Carbon / P1S / P1P / A1 | 256 × 256 × 256 |
-| Bambu Lab | A1 mini | 180 × 180 × 180 |
-| Prusa | MK4 / MK4S | 250 × 210 × 220 |
-| Prusa | CORE One | 250 × 220 × 270 |
-| Prusa | MINI+ | 180 × 180 × 180 |
-| Prusa | XL | 360 × 360 × 360 |
-| Elegoo | Neptune 4 Pro | 225 × 225 × 265 |
-| Elegoo | Neptune 4 Plus | 320 × 320 × 385 |
-| Elegoo | Neptune 4 Max | 420 × 420 × 480 |
-| Elegoo | Centauri Carbon | 256 × 256 × 256 |
-| Anycubic | Kobra 3 | 250 × 250 × 260 |
-| Anycubic | Kobra 2 Pro | 250 × 220 × 220 |
-| Anycubic | Kobra 2 Max | 420 × 420 × 500 |
-| QIDI | X-Max 3 | 325 × 325 × 315 |
-| QIDI | X-Plus 3 | 280 × 280 × 270 |
-| QIDI | Q1 Pro | 245 × 245 × 240 |
-| Voron | 2.4 (250 mm) | 250 × 250 × 250 |
-| Voron | 2.4 (300 mm) | 300 × 300 × 300 |
-| Voron | 2.4 (350 mm) | 350 × 350 × 350 |
-| Custom | any X / Y / Z | 10–5000 each |
+| Vendor | Build volume (mm) |
+|---|---:|
+| Creality | 300 × 300 × 300 |
+| Creality | 220 × 220 × 250 |
+| Creality | 350 × 350 × 350 |
+| Creality | 220 × 220 × 240 |
+| Creality | 300 × 300 × 330 |
+| Creality | 220 × 220 × 280 |
+| Bambu Lab | 350 × 320 × 325 |
+| Bambu Lab | 340 × 320 × 340 |
+| Bambu Lab | 330 × 320 × 325 |
+| Bambu Lab | 256 × 256 × 260 |
+| Bambu Lab | 256 × 256 × 256 |
+| Bambu Lab | 180 × 180 × 180 |
+| Prusa | 250 × 210 × 220 |
+| Prusa | 250 × 220 × 270 |
+| Prusa | 180 × 180 × 180 |
+| Prusa | 360 × 360 × 360 |
+| Elegoo | 225 × 225 × 265 |
+| Elegoo | 320 × 320 × 385 |
+| Elegoo | 420 × 420 × 480 |
+| Elegoo | 256 × 256 × 256 |
+| Anycubic | 250 × 250 × 260 |
+| Anycubic | 250 × 220 × 220 |
+| Anycubic | 420 × 420 × 500 |
+| QIDI | 325 × 325 × 315 |
+| QIDI | 280 × 280 × 270 |
+| QIDI | 245 × 245 × 240 |
+| Voron | 250 × 250 × 250 |
+| Voron | 300 × 300 × 300 |
+| Voron | 350 × 350 × 350 |
+| Custom | 10–5000 each axis |
 
 ## Public sources used
 
@@ -44,8 +48,11 @@ Nominal figures can differ from the usable volume in a slicer; use **Custom** fo
   (<https://store.creality.com/ca/blogs/all/ender-series-3d-printers-parameter-comparison>), K1 Max from
   Creality's product specifications.
 - Bambu Lab: print volume notes for X1 / P1 / A1 / A1 mini
-  (<https://wiki.bambulab.com/en/knowledge-sharing/print-volume-limitations>); H2D from Bambu Lab
-  specifications (350 × 320 × 325 mm).
+  (<https://wiki.bambulab.com/en/knowledge-sharing/print-volume-limitations>), A2L
+  (<https://blog.bambulab.com/bambu-lab-a2l-creative-playground-extra-large/>), X2D main nozzle
+  (256 × 256 × 260 mm), H2S (340 × 320 × 340 mm), H2C/H3C (330 × 320 × 325 mm) and P3C
+  (256 × 256 × 260 mm) from Bambu Lab specifications. Covered models, grouped by unique volume:
+  A1 mini; A1 / P1P / P1S / P2S / X1 / X1 Carbon / X1E; P3C / X2D; A2L / H2C / H3C; H2S; H2D / H2D Pro.
 - Prusa: official FAQ
   (<https://help.prusa3d.com/fr/article/faq-foire-aux-questions_1932>); MINI+ and XL volumes from Prusa's
   published specifications.

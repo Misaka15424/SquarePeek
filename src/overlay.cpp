@@ -23,51 +23,17 @@ using Microsoft::WRL::ComPtr;
 // Text fields
 // ---------------------------------------------------------------------------------------------
 
-// "%15 dolgu" / "15% infill" (from kTypicalInfill).
-static std::wstring InfillText() {
-    const std::wstring percent = std::to_wstring(std::llround(kTypicalInfill * 100.0));
-    switch (CurrentUiLanguage()) {
-        case UiLanguage::Turkish: return L"%" + percent + L" dolgu";
-        case UiLanguage::SimplifiedChinese: return percent + L"% 填充";
-        case UiLanguage::English: break;
-    }
-    return percent + L"% infill";
+// What the user selected: the build volume only for a preset, "Custom (X × Y × Z mm)" for the custom option.
+static std::wstring PrinterSelectionLabel(const PrinterVolume& printer) {
+    if (printer.custom)
+        return std::wstring(L10n(L"Özel", L"Custom")) + L" (" + PrinterDimensionsText(printer) + L")";
+    return PrinterDimensionsText(printer);
 }
 
-static std::wstring PrinterDisplayName(const PrinterVolume& printer) {
-    if (printer.custom) return L10n(L"Özel", L"Custom");
-    std::wstring name;
-    if (printer.vendor && *printer.vendor) name = std::wstring(printer.vendor) + L" ";
-    if (printer.name) name += printer.name;
-    return name;
-}
-
-// "300 × 300 × 300 mm" (build volume; whole millimetres, so no locale-dependent separators are needed).
-static std::wstring PrinterDimensionsText(const PrinterVolume& printer) {
-    return std::to_wstring(std::llround(printer.x)) + L" × " + std::to_wstring(std::llround(printer.y)) + L" × " +
-           std::to_wstring(std::llround(printer.z)) + L" mm";
-}
-
-// "Printer: <name> (X × Y × Z mm)" for the settings row and notifications.
+// "Printer: X × Y × Z mm" (or "Printer: Custom (X × Y × Z mm)") for the settings row and notifications.
 static std::wstring PrinterButtonText(const PreviewSettings& settings) {
     const PrinterVolume printer = ResolvePrinterVolume(settings.printerPreset, settings.customPrinterMm);
-    return std::wstring(L10n(L"Yazıcı: ", L"Printer: ")) + PrinterDisplayName(printer) + L" (" +
-           PrinterDimensionsText(printer) + L")";
-}
-
-// Estimated print mass as a ±10% range: "76–93 g" (a single value if both ends round to the same text).
-static std::wstring PrintMassRangeText(double grams) {
-    if (!(grams >= 0)) return FormatMassTr(grams);
-    const std::wstring low = FormatMassTr(grams * 0.9);
-    const std::wstring high = FormatMassTr(grams * 1.1);
-    if (low == high) return low;
-    // If the unit is the same it is written only at the end ("7.1–8.7 g"; "950 g–1.05 kg" stays as is).
-    const size_t lowSpace = low.rfind(L' ');
-    const size_t highSpace = high.rfind(L' ');
-    if (lowSpace != std::wstring::npos && highSpace != std::wstring::npos &&
-        low.compare(lowSpace, std::wstring::npos, high, highSpace, std::wstring::npos) == 0)
-        return low.substr(0, lowSpace) + L"–" + high;
-    return low + L"–" + high;
+    return std::wstring(L10n(L"Yazıcı: ", L"Printer: ")) + PrinterSelectionLabel(printer);
 }
 
 void FillPrinterInfo(OverlayInfo& info, const Mesh& mesh, const PreviewSettings& settings) {
@@ -76,19 +42,17 @@ void FillPrinterInfo(OverlayInfo& info, const Mesh& mesh, const PreviewSettings&
     info.plateFits = mesh.size[0] <= static_cast<double>(printer.x) + kTolerance &&
                      mesh.size[1] <= static_cast<double>(printer.y) + kTolerance &&
                      mesh.size[2] <= static_cast<double>(printer.z) + kTolerance;
-    const std::wstring name = PrinterDisplayName(printer);
-    const std::wstring dimensions = PrinterDimensionsText(printer);
+    const std::wstring label = PrinterSelectionLabel(printer);
     const std::wstring verdict = info.plateFits ? L10n(L"sığıyor", L"fits") : L10n(L"SIĞMIYOR", L"DOES NOT FIT");
     if (UiChinese())
-        info.plateLine = name + L"（" + dimensions + L"）：" + verdict;
+        info.plateLine = label + L"：" + verdict;
     else
-        info.plateLine = name + L" (" + dimensions + L"): " + verdict;
+        info.plateLine = label + L": " + verdict;
 }
 
 void FillOverlayInfoFromMesh(OverlayInfo& info, const Mesh& mesh, const std::wstring& fileName,
                              const PreviewSettings& settings) {
     info.fileName = fileName;
-    info.sizeLine = FormatSizeText(mesh);
 
     info.trianglesLine = FormatCountTr(mesh.sourceTriangleCount) +
                          L10n(L" üçgen", mesh.sourceTriangleCount == 1 ? L" triangle" : L" triangles");
@@ -98,20 +62,6 @@ void FillOverlayInfoFromMesh(OverlayInfo& info, const Mesh& mesh, const std::wst
     }
     if (mesh.format == ModelFormat::ThreeMf && mesh.objectCount > 1) {
         info.trianglesLine += L" · " + FormatCountTr(mesh.objectCount) + L10n(L" nesne", L" objects");
-    }
-
-    const double cm3 = MeshVolumeCm3(mesh);
-    const bool openMesh = mesh.openEdges > 0;
-    if (cm3 >= 0.0 && openMesh && cm3 < 0.005) {
-        // Open mesh without volume (e.g. a flat surface): "0.00 cm³" is meaningless, the line is not shown.
-        info.volumeLine.clear();
-    } else if (cm3 >= 0.0) {
-        // Not closed: the volume is approximate too (model.h); the reason is in the "Open edges" line below.
-        info.volumeLine = std::wstring(L10n(L"Hacim: ", L"Volume: ")) + (openMesh ? L"≈ " : L"") +
-                          FormatDecimalTr(cm3, cm3 < 10.0 ? 2 : 1) + L" cm³ · " + L10n(L"baskı ≈ ", L"print ≈ ") +
-                          PrintMassRangeText(MeshTypicalPrintMassGrams(mesh)) + L" (" + InfillText() + L")";
-    } else {
-        info.volumeLine.clear();
     }
 
     if (mesh.openEdges > 0) {
@@ -666,12 +616,11 @@ D2D1_RECT_F Overlay::Impl::DrawPrinterList(const OverlayInfo& info, const Palett
             const int preset = PrinterPresetIndexForVendor(vendor, row);
             if (preset < 0) return r;
             PrinterVolume volume;
-            volume.name = kPrinterPresets[preset].name;
             volume.x = kPrinterPresets[preset].sizeX;
             volume.y = kPrinterPresets[preset].sizeY;
             volume.z = kPrinterPresets[preset].sizeZ;
-            r.name = volume.name;
-            r.right = PrinterDimensionsText(volume);
+            // Only the build volume is shown; model names are provenance and are intentionally not listed.
+            r.name = PrinterDimensionsText(volume);
             r.kind = OverlayHitKind::PrinterPreset;
             r.index = preset;
             r.selected = s.printerPreset == preset;
@@ -679,7 +628,7 @@ D2D1_RECT_F Overlay::Impl::DrawPrinterList(const OverlayInfo& info, const Palett
             r.name = kPrinterVendors[row].name;
             const int count = PrinterPresetCountForVendor(row);
             r.right = FormatCountTr(static_cast<uint64_t>(count)) +
-                      L10n(L" model", count == 1 ? L" model" : L" models");
+                      L10n(L" boyut", count == 1 ? L" size" : L" sizes");
             r.kind = OverlayHitKind::PrinterVendor;
             r.index = row;
             r.current = currentVendor == row;
@@ -1400,7 +1349,6 @@ D2D1_RECT_F Overlay::Impl::DrawInfoPanel(const OverlayInfo& info, const Palette&
     const float maxInner = std::max(maxPanel - 2.0f * padX, 1.0f);
 
     IDWriteTextFormat* body = Format(12.5f * S, DWRITE_FONT_WEIGHT_NORMAL);
-    IDWriteTextFormat* sizeFormat = Format(14.0f * S, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     IDWriteTextFormat* nameFormat = Format(13.0f * S, DWRITE_FONT_WEIGHT_SEMI_BOLD);
 
     std::vector<Line> lines;
@@ -1414,21 +1362,19 @@ D2D1_RECT_F Overlay::Impl::DrawInfoPanel(const OverlayInfo& info, const Palette&
     };
 
     if (compact) {
-        add(info.sizeLine, sizeFormat, palette.text);
+        add(info.fileName, nameFormat, palette.text);
         add(info.warningLine, body, palette.warning);
         // The plate warning is shown even with P off (short text in a narrow pane).
         if (!info.plateFits) {
             const PrinterVolume printer =
                 ResolvePrinterVolume(info.settings.printerPreset, info.settings.customPrinterMm);
-            const std::wstring warning = PrinterDisplayName(printer) + (UiChinese() ? L"：" : L": ") +
+            const std::wstring warning = PrinterSelectionLabel(printer) + (UiChinese() ? L"：" : L": ") +
                                          L10n(L"SIĞMIYOR", L"DOES NOT FIT");
             add(warning, body, palette.warning);
         }
     } else {
         add(info.fileName, nameFormat, palette.text);
-        add(info.sizeLine, sizeFormat, palette.text);
         add(info.trianglesLine, body, palette.text);
-        add(info.volumeLine, body, palette.text);
         add(info.warningLine, body, palette.warning);
         // "fits" only with P on; the "DOES NOT FIT" warning always.
         if (info.settings.showPlate || !info.plateFits)

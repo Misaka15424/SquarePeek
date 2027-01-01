@@ -13,10 +13,11 @@ approximate print weight. Works alongside Creality Print, OrcaSlicer, Bambu Stud
 - **Rotatable 3D preview** in Explorer's preview pane (`Alt+P`), drawn with Direct3D 11. Z up, model rests on the plate.
 - **Measuring plate**: 10 mm grid starting at the model's corner, the selected printer's build plate outline, a
   bounding box with X / Y / Z dimensions, and a "does not fit" warning against that printer's build volume.
-- **Printer profiles**: pick a vendor, then a model (Creality, Bambu Lab, Prusa, Elegoo, Anycubic, QIDI, Voron).
-  Models from the same vendor with the same X/Y/Z build volume share one entry. A **Custom** option accepts any
-  X / Y / Z from 10 to 5000 mm. Build volumes are the manufacturers' published figures; see `src/printer.h`.
-- **Info line**: size, triangle count, volume and print mass estimate (`print ≈ 76–93 g (20% infill)`).
+- **Printer profiles**: pick a vendor, then a build volume (Creality, Bambu Lab, Prusa, Elegoo, Anycubic, QIDI,
+  Voron). Only the deduplicated X/Y/Z build volumes are listed—model names are not shown. A **Custom** option
+  accepts any X / Y / Z from 10 to 5000 mm. Build volumes are the manufacturers' published figures; see
+  `src/printer.h`.
+- **Info line**: file name, triangle/object count, open-edge warnings, plate fit and grid legend.
 - **Overhangs** (faces steeper than 45°), CAD-style **feature edges** and **wireframe**.
 - **Open with** bar: the apps that can open the file (Creality Print, FreeCAD, Cura, …) as one-click buttons.
 - **3MF** packages from Creality Print, OrcaSlicer and Bambu Studio (components, transforms, units).
@@ -41,7 +42,7 @@ click each of the X / Y / Z values: type whole millimetres (10–5000) and press
 The build plate outline and the fit check use the selected printer. `P` shows or hides the plate outline; the
 "does not fit" warning is always shown when the model exceeds the selected volume in X, Y or Z.
 
-The built-in list merges models from the same vendor with identical X/Y/Z build volumes into one option.
+The built-in list shows only build volumes, grouped by vendor and deduplicated inside each vendor.
 All dimensions are in millimetres and come from manufacturers' public specifications (links and notes are in
 [`docs/printer-profiles.md`](docs/printer-profiles.md) and `src/printer.h`). Always confirm a printer's exact
 usable volume with its manufacturer—the Custom option covers any machine that is missing or has a different
@@ -63,11 +64,6 @@ Click the preview once, then press `H` to show the controls that are not already
 | `Enter` | Open with default app | `I` / `A` | Info text / open-with bar |
 | `C` | Copy size to clipboard | `H` | Help |
 
-## Print mass estimate
-
-Based on common slicer defaults (0.4 mm nozzle, 0.2 mm layers): 2 walls, about 0.8 mm top/bottom shell, 20% infill,
-density 1.24 g/cm³. Shown as a ±10% range. It is a rough guide, not a slicer result.
-
 ## Known limitations
 
 - A multi-plate 3MF file is currently measured and previewed as one combined model; a whole-model / per-plate
@@ -82,6 +78,18 @@ build.cmd              build into build\bin\Release
 make-installer.cmd     build + installer into dist\ (needs NSIS 3)
 build\bin\Release\stlprev-test.exe selftest
 ```
+
+### One-click local package + install
+
+For repeated local testing, double-click `package-install-local.cmd` (or run it from a terminal). It:
+
+1. builds the Release binaries with Visual Studio 2022 Build Tools, CMake and Ninja;
+2. packages `dist\SquarePeek-Setup-<version>.exe` with NSIS 3;
+3. installs the build machine-wide to `C:\Program Files\STLPreview` (UAC prompt);
+4. restarts `prevhost` so Explorer loads the new DLL and verifies the installed DLL hash.
+
+Optional flags: `-NoPause` (do not wait for Enter), `-NoInstall` (build + package only), `-Installer`
+(install through the generated setup instead of the developer install path). Build/package logs are in `build\`.
 
 For a developer install without the installer: `install-machine.cmd` / `uninstall-machine.cmd`.
 `stlprev-setup status` shows which handler Explorer actually uses.

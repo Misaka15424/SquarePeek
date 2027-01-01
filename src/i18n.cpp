@@ -15,8 +15,8 @@ struct ZhEntry {
 constexpr ZhEntry kZhHans[] = {
     {L" · default (Enter)", L" · 默认 (Enter)"},
     {L" (mesh not closed)", L"（网格未闭合）"},
-    {L" model", L" 款"},
-    {L" models", L" 款"},
+    {L" size", L" 种尺寸"},
+    {L" sizes", L" 种尺寸"},
     {L" shown)", L" 个已显示)"},
     {L" triangles", L" 个三角形"},
     {L" triangle", L" 个三角形"},

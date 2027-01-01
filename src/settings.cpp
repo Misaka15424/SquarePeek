@@ -49,12 +49,19 @@ PreviewSettings LoadPreviewSettings() {
     ReadFlag(kSettingShowOpenWith, settings.showOpenWith);
     unsigned long preset = static_cast<unsigned long>(kDefaultPrinterPreset);
     ReadDword(kSettingPrinterPreset, preset);
-    if (preset < static_cast<unsigned long>(kCustomPrinterIndex))
+    if (preset >= kPrinterSettingBase) {
+        const unsigned long index = preset - kPrinterSettingBase;
+        if (index <= static_cast<unsigned long>(kCustomPrinterIndex))
+            settings.printerPreset = static_cast<int>(index);
+        else
+            settings.printerPreset = kDefaultPrinterPreset;
+    } else if (preset < static_cast<unsigned long>(kLegacyPrinterPresetCount)) {
         settings.printerPreset = static_cast<int>(preset);
-    else if (preset == static_cast<unsigned long>(kCustomPrinterIndex))
-        settings.printerPreset = kCustomPrinterIndex;
-    else
+    } else if (preset == static_cast<unsigned long>(kLegacyPrinterPresetCount)) {
+        settings.printerPreset = kCustomPrinterIndex;   // old "Custom" value
+    } else {
         settings.printerPreset = kDefaultPrinterPreset;
+    }
     unsigned long customX = static_cast<unsigned long>(kDefaultCustomPrinterMm);
     unsigned long customY = static_cast<unsigned long>(kDefaultCustomPrinterMm);
     unsigned long customZ = static_cast<unsigned long>(kDefaultCustomPrinterMm);
@@ -90,7 +97,7 @@ void SavePreviewSettings(const PreviewSettings& settings) {
     ok &= WriteFlag(key, kSettingAutoRotate, settings.autoRotate);
     ok &= WriteFlag(key, kSettingShowInfo, settings.showInfo);
     ok &= WriteFlag(key, kSettingShowOpenWith, settings.showOpenWith);
-    ok &= WriteDword(key, kSettingPrinterPreset, static_cast<unsigned long>(settings.printerPreset));
+    ok &= WriteDword(key, kSettingPrinterPreset, kPrinterSettingBase + static_cast<unsigned long>(settings.printerPreset));
     ok &= WriteDword(key, kSettingCustomPrinterX, static_cast<unsigned long>(settings.customPrinterMm[0]));
     ok &= WriteDword(key, kSettingCustomPrinterY, static_cast<unsigned long>(settings.customPrinterMm[1]));
     ok &= WriteDword(key, kSettingCustomPrinterZ, static_cast<unsigned long>(settings.customPrinterMm[2]));

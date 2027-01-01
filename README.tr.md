@@ -15,7 +15,7 @@ Parçanın gerçek boyutunu bir bakışta görün: model, ölçüleri ve tahmini
 - **Yazıcı profilleri**: önce üretici, sonra model (Creality, Bambu Lab, Prusa, Elegoo, Anycubic, QIDI, Voron).
   Aynı üreticinin aynı X/Y/Z yapı hacmine sahip modelleri tek seçenekte birleştirilir. **Özel** seçeneği 10–5000 mm
   arasında serbest X / Y / Z girmenizi sağlar. Hacimler üreticilerin yayınladığı değerlerdir; `src/printer.h` içinde.
-- **Bilgi satırı**: boyut, üçgen sayısı, hacim ve tahmini baskı kütlesi (`baskı ≈ 76–93 g (%20 dolgu)`).
+- **Bilgi satırı**: dosya adı, üçgen/nesne sayısı, açık kenar uyarıları, tabla uyumu ve ızgara açıklaması.
 - **Askıda yüzeyler** (45°'den dik), CAD tarzı **kenar çizgileri** ve **tel kafes**.
 - **Birlikte aç** çubuğu: dosyayı açabilen programlar (Creality Print, FreeCAD, Cura, …) tek tıklık düğmeler olarak.
 - Creality Print, OrcaSlicer ve Bambu Studio **3MF** paketleri.
@@ -38,11 +38,6 @@ Parçanın gerçek boyutunu bir bakışta görün: model, ölçüleri ve tahmini
 tekerlek yakınlaştır, çift tık sıfırla, `0`–`6` hazır görünümler, `G` ızgara, `B` ölçüler, `P` tabla, `O` askıda
 yüzeyler, `E` / `W` kenar / tel kafes, `R` otomatik döndürme, `I` / `A` bilgi / birlikte aç, `Enter` varsayılan
 programla aç, `C` ölçüyü kopyala.
-
-## Baskı kütlesi tahmini
-
-Yaygın dilimleyici varsayılanlarına göre (0,4 nozul, 0,2 katman): 2 duvar, ~0,8 mm alt/üst kabuk, %20 dolgu,
-1,24 g/cm³. ±%10 aralık olarak gösterilir; kaba bir tahmindir, dilimleyici sonucu değildir.
 
 ## Bilinen sınırlamalar
 
